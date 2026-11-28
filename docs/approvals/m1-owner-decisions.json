@@ -1,0 +1,32 @@
+{
+  "format": "epocanva-m1-owner-decisions-v1",
+  "decision": "pending_product_owner",
+  "scope": "Windows internal unsigned M1; Android and public release deferred",
+  "STRESS-RESOURCE": {
+    "scope": "controlled-real-tsf-edit-layer",
+    "suggested_limits": {
+      "peak_working_set_bytes": 67108864,
+      "peak_private_bytes": 33554432,
+      "working_set_growth_bytes": 4194304,
+      "private_growth_bytes": 4194304
+    },
+    "observed_metrics": {
+      "peak_working_set_bytes": 15519744,
+      "peak_private_bytes": 3616768,
+      "working_set_growth_bytes": 163840,
+      "private_growth_bytes": 143360
+    },
+    "measurement": "build/m1-product/editor_reference_model_tests/editor-report.json",
+    "measurement_scope": "500000 operations, five seeds, independent scalar oracle, zero mismatches, zero live stores/sinks after each teardown",
+    "rationale": "64 MiB working-set peak, 32 MiB private peak and 4 MiB retained-growth limits allow Windows allocator variation while bounding a sustained leak. These apply only to the controlled editor harness, not the full dictionary-loaded product (observed about 450 MiB working set).",
+    "apply_to": "tests/editor_reference_model/resource-policy.json",
+    "approval": null
+  },
+  "defaults": {
+    "product_learning_writes": false,
+    "neural_model": "off",
+    "runtime_network": false,
+    "public_release": false
+  },
+  "owner_action": "Approve the four suggested limits explicitly; this proposal is not an approval and does not modify the enforced resource policy."
+}

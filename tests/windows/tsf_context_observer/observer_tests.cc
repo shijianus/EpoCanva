@@ -668,8 +668,26 @@ class FocusWindows {
   }
 
   bool AcquireForeground(TestHost& host) {
+    // Drain creation/activation messages before requesting foreground. Capture
+    // the return and error immediately; subsequent probes may change last error.
     ::ShowWindow(root_, SW_SHOWNORMAL);
+    ::UpdateWindow(root_);
+    host.DispatchQueuedMessages();
+    const HWND before = ::GetForegroundWindow();
+    DWORD before_pid = 0;
+    const DWORD before_thread = ::GetWindowThreadProcessId(before, &before_pid);
+    DWORD session_id = 0;
+    const BOOL session_known = ::ProcessIdToSessionId(::GetCurrentProcessId(), &session_id);
+    USEROBJECTFLAGS station_flags{};
+    DWORD required_bytes = 0;
+    const BOOL station_known = ::GetUserObjectInformationW(::GetProcessWindowStation(), UOI_FLAGS,
+        &station_flags, sizeof(station_flags), &required_bytes);
+    HDESK input_desktop = ::OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    const DWORD desktop_error = input_desktop ? ERROR_SUCCESS : ::GetLastError();
+    if (input_desktop) ::CloseDesktop(input_desktop);
+    ::SetLastError(ERROR_SUCCESS);
     const BOOL requested = ::SetForegroundWindow(root_);
+    const DWORD foreground_error = ::GetLastError();
     wchar_t interactive[2] = {};
     const bool wait_for_user = ::GetEnvironmentVariableW(
         L"EPOCANVA_TSF_FOCUS_WAIT_FOR_USER", interactive, 2) == 1 && interactive[0] == L'1';
@@ -681,6 +699,19 @@ class FocusWindows {
                                     [&] { return ::GetForegroundWindow() == root_; });
     std::printf("WIN32_FOREGROUND|requested=%d|acquired=%d|manual_wait_enabled=%d\n",
                 requested != FALSE, acquired, wait_for_user);
+    const HWND after = ::GetForegroundWindow();
+    DWORD after_pid = 0;
+    const DWORD after_thread = ::GetWindowThreadProcessId(after, &after_pid);
+    std::printf("FOREGROUND_DIAGNOSTICS|root=%p|root_valid=%d|root_visible=%d|pid=%lu|thread=%lu"
+                "|before=%p|before_pid=%lu|before_thread=%lu|after=%p|after_pid=%lu|after_thread=%lu"
+                "|set_foreground_error=%lu|session_known=%d|session=%lu|console_session=%lu"
+                "|remote_session=%d|station_known=%d|station_visible=%d|input_desktop=%d|desktop_error=%lu\n",
+                static_cast<void*>(root_), ::IsWindow(root_) != FALSE, ::IsWindowVisible(root_) != FALSE,
+                ::GetCurrentProcessId(), ::GetCurrentThreadId(), static_cast<void*>(before), before_pid,
+                before_thread, static_cast<void*>(after), after_pid, after_thread, foreground_error,
+                session_known != FALSE, session_id, ::WTSGetActiveConsoleSessionId(),
+                ::GetSystemMetrics(SM_REMOTESESSION) != 0, station_known != FALSE,
+                (station_flags.dwFlags & WSF_VISIBLE) != 0, input_desktop != nullptr, desktop_error);
     if (!acquired || !wait_for_user) return acquired;
     // External window activation may still send focus/input messages after it
     // first makes this root foreground. Start the matrix only after a genuine
