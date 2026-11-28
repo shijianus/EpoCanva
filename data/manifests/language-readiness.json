@@ -60,7 +60,7 @@
       "id": "fr",
       "status": "implemented",
       "data_status": "packaged",
-      "reason": "The Hunspell-backed French dictionary is built from the pinned archive with a reproducible deterministic work-budget patch; core, dictionary and backend tests pass. Packaged model, affix, dictionary and abbreviation data are fixed by SHA-256. Installed-host acceptance remains separate.",
+      "reason": "The Hunspell-backed French dictionary is built from the pinned archive with reproducible deterministic work-budget and exact prefix/ngram-index patches; core, dictionary and backend tests pass. Packaged model, affix, dictionary and abbreviation data are fixed by SHA-256. Installed-host acceptance remains separate.",
       "payload_paths": [
         "data/backend/fr/model.tsv",
         "data/backend/fr/fr.aff",
@@ -70,8 +70,8 @@
       "source_paths": [
         {
           "path": "data/manifests/backend-hunspell.sources.json",
-          "sha256": "da1b6a267a9e74a6a0bb29ecf063e0be9cbb1e0df430514375ef100444213382",
-          "bytes": 9280
+          "sha256": "06237384c9667a064880c437ab018d324f5b2b16f46258838674026f711ba355",
+          "bytes": 9665
         },
         {
           "path": "data/manifests/backend-zh-fr.sources.json",
