@@ -1032,11 +1032,16 @@ void ProductTextController::PumpNow() {
       !suggestion_in_flight_ && suggestion_queue_.empty() && !replacement_pending_) {
     coordinator_->RefreshPermission();
   }
-  if (coordinator_->bound() && coordinator_->unified_backend() &&
+  const auto recovery = coordinator_->Snapshot();
+  if (!replacement_pending_ && recovery.phase == coordinator::WorkPhase::kIdle &&
+      recovery.gate == coordinator::CoordinatorGate::kOpen &&
+      coordinator_->bound() && coordinator_->unified_backend() &&
       coordinator_->permission() == edit::InputPermission::kAllowed &&
       !coordinator_->backend_access_current()) {
     // Unknown/Denied revoked the old worker capability permanently. Once a fresh real
     // query allows input, bind a NEW generation/client; never reactivate old queued work.
+    // An uncertain write also revokes access. Preserve its terminal result until the
+    // controller accounts for it, and never use permission recovery to reopen its gate.
     observer_->RequestRebind();
     observer_->Pump();
   }

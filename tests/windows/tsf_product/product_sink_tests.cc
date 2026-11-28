@@ -3562,8 +3562,8 @@ bool RunReplacementFaultCase(const std::filesystem::path& stage,
   reference.HostInsert(L" ");
 
   // F. The caret becomes a non-collapsed selection after the menu was drawn. The old
-  // selection must write nothing: the writer refuses a non-collapsed selection and the
-  // controller refuses a menu whose token is no longer at the live caret.
+  // selection must write nothing: the controller refuses a stale menu whose token
+  // is no longer at the live caret. Fresh single-range replacement is supported.
   RequireReady(*test_case.host, sink, context, "faults F: ready");
   LocalCheck(SendTextHost(&route, L"hel", &error), "faults F: token: " + error);
   reference.HostInsert(L"hel");
@@ -3584,7 +3584,7 @@ bool RunReplacementFaultCase(const std::filesystem::path& stage,
   CheckDocExact(test_case.doc->text_utf16(), range_before,
                 "faults F: the selection from before the range wrote nothing");
   LocalCheck(test_case.doc->diagnostics().store.set_text_calls == range_set_text,
-             "faults F: no SetText was issued for a non-collapsed selection");
+             "faults F: the stale menu issued no SetText after the selection changed");
   LocalCheck(SUCCEEDED(test_case.doc->SetSelectionForTest(
                  app_client, static_cast<LONG>(reference.text.size()))),
              "faults F: the caret returned to the end");
@@ -3618,6 +3618,15 @@ bool RunReplacementFaultCase(const std::filesystem::path& stage,
   SeamCounters after_uncertain = {};
   LocalCheck(WaitForReplacementSettled(*test_case.host, seam, 10000, &after_uncertain),
              "faults E: the uncertain write reached a terminal state");
+  std::printf("UNCERTAIN_WRITE|status=%llu|reason=%llu|request_hr=%08llX|session_hr=%08llX"
+              "|operation_hr=%08llX|outcome=%d|gate=%llu|expected_utf16=%lld|losses_utf16=%llu\n",
+              after_uncertain.last_edit_status, after_uncertain.last_edit_reason,
+              static_cast<unsigned long long>(after_uncertain.last_edit_request_hr),
+              static_cast<unsigned long long>(after_uncertain.last_edit_session_hr),
+              static_cast<unsigned long long>(after_uncertain.last_edit_operation_hr),
+              after_uncertain.last_replacement_outcome,
+              after_uncertain.gate, after_uncertain.last_replacement_expected_units,
+              after_uncertain.internal_text_losses);
   test_case.doc->store()->SetMutationFault(
       epocanva::tsf::edit::test::MutationFault::kNone);
   reference.ReplaceToken(L"hel", uncertain_completion);
