@@ -82,3 +82,14 @@ full three-suite current-SHA receipt and packages remain to be completed.
 ## Next milestone blockers
 None for profiling the French backend. No CMake test registration changed in this
 milestone; the product inventory registration remains 268 tests.
+
+## Full-root follow-up
+
+The later full Root Debug run returned exit 8, 107/108: the older composition
+plan oracle in `tests/reference_model/main.cc` still expected
+SelectionNotCollapsed for every noncollapsed range. Its independent expectation
+now rejects reversed UTF-16 endpoints and accepts ordered single ranges, matching
+the new selection contract. No assertion was removed. After rebuilding Root Debug
+(exit 0), `ctest --test-dir build/m1-product/root -C Debug -R
+'^composition.core.reference_model' --output-on-failure` returned exit 0, 3/3,
+including five seeds / 500000 operations. Full-suite rerun remains required.

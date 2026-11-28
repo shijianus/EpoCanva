@@ -406,8 +406,8 @@ PlanExpectation ExpectBeginOrCommit(bool begin, const epocanva::tsf::edit::Conte
     expected.status = EditPlanStatus::kInvalidContextIdentity;
   } else if (start < 0 || end < 0) {
     expected.status = EditPlanStatus::kInvalidSelection;
-  } else if (start != end) {
-    expected.status = EditPlanStatus::kSelectionNotCollapsed;
+  } else if (end < start) {
+    expected.status = EditPlanStatus::kInvalidSelection;
   } else if (!text.valid) {
     expected.status = EditPlanStatus::kInvalidUtf8;
   } else if (text.has_fffc) {
