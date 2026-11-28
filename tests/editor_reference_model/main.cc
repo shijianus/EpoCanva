@@ -367,13 +367,7 @@ RunResult Run(const std::vector<Operation>& operations) {
       }
       if (result.operations % 10000 == 0)
         result.resource_samples.push_back(Sample(result.operations, started_ms));
-      if (!result.mismatch.empty()) {
-        std::printf("mismatch=%s operation=%zu kind=%u selection_utf16=%ld,%ld expected_utf16=%ld,%ld\n",
-            result.mismatch.c_str(), result.operations, kind,
-            document->selection_start_utf16(), document->selection_end_utf16(),
-            model.start_utf16, model.end_utf16);
-        break;
-      }
+      if (!result.mismatch.empty()) break;
     }
     session.Close(); host->Shutdown();
     const auto cleanup = host->cleanup_report();
