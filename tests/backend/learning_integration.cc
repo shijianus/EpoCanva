@@ -3,6 +3,7 @@
 // survives a backend restart, and still applies when recording is paused.
 #include "epocanva_backend.h"
 #include "engine/data_store/windows_learning_repository.h"
+#include "engine/backend/learning_access.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -34,6 +35,7 @@ struct Row {
 };
 struct Menu {
   std::vector<Row> rows;
+  std::uint64_t snapshot_token = 0;
 };
 Menu Query(epocanva_backend_session_handle session, const epocanva_backend_request& access,
            const std::string& input) {
@@ -57,6 +59,7 @@ Menu Query(epocanva_backend_session_handle session, const epocanva_backend_reque
   Check(epocanva_backend_read_snapshot(session, &access, &snapshot, bytes.data(),
                                        bytes.size()) == EPOCANVA_OK,
         "snapshot copy");
+  menu.snapshot_token = snapshot.snapshot_token;
   for (std::uint32_t ordinal = 0; ordinal < snapshot.candidate_count; ++ordinal) {
     auto row = Init<epocanva_backend_candidate>();
     Check(epocanva_backend_read_candidate(session, &access, snapshot.snapshot_token,
@@ -124,6 +127,74 @@ epocanva_backend_request Access(const epocanva_context& context,
   access.context = context;
   access.learning_enabled = learning_enabled;
   return access;
+}
+
+bool SelectAndAcknowledge(epocanva_backend_session_handle session,
+                          const epocanva_backend_request& access, bool field_current = true) {
+  const Menu menu = Query(session, access, "w");
+  const auto found = std::find_if(menu.rows.begin(), menu.rows.end(), [](const Row& row) {
+    return row.kind != EPOCANVA_BACKEND_RAW && !row.lexeme_ids.empty();
+  });
+  if (found == menu.rows.end()) { Check(false, "learnable candidate exists"); return false; }
+  Check(epocanva_backend_select(session, &access, menu.snapshot_token, found->token) == EPOCANVA_OK,
+        "explicit candidate selected");
+  auto commit = Init<epocanva_backend_commit>();
+  Check(epocanva_backend_read_commit(session, &access, &commit, nullptr, 0) == EPOCANVA_BUFFER_TOO_SMALL,
+        "commit sizing");
+  std::string bytes(static_cast<std::size_t>(commit.required_utf8_bytes), '\0');
+  Check(epocanva_backend_read_commit(session, &access, &commit, bytes.data(), bytes.size()) == EPOCANVA_OK,
+        "commit copied before host acknowledgement");
+  auto ack = Init<epocanva_backend_ack_result>();
+  Check(epocanva_backend_ack_commit(session, &access, commit.commit_token, 1, &ack) ==
+            (field_current ? EPOCANVA_OK : EPOCANVA_PRIVACY_DENIED) && ack.consumed,
+        "confirmed host edit consumed once");
+  return ack.learned != 0;
+}
+
+void ConsentPipeline(const std::string& model, const std::string& digest,
+                     const std::filesystem::path& root) {
+  std::filesystem::create_directories(root);
+  learn::WindowsLearningRepository repository(root);
+  const epocanva_context context{77, 5, EPOCANVA_PRIVACY_NORMAL, 0};
+  const auto access = Access(context, 1);
+  auto backend = OpenBackend(model, digest, root.u8string());
+  auto session = OpenSession(backend, context, 1);
+  epocanva::backend::LearningAccess permission{{}, [] { return true; }};
+  {
+    epocanva::backend::ScopedLearningAccess scope(permission);
+    Check(!SelectAndAcknowledge(session, access), "default consent blocks real backend persistence");
+  }
+  Check(!std::filesystem::exists(root / "learning-v2"), "default backend makes zero learning files");
+  Check(repository.SetAuthorization(true, true, &permission.authorization) == learn::Status::kOk,
+        "pipeline explicit consent");
+  {
+    epocanva::backend::ScopedLearningAccess scope(permission);
+    Check(SelectAndAcknowledge(session, access), "consented backend persists selected candidate");
+  }
+  Check(epocanva_backend_session_close(session) == EPOCANVA_OK, "consented session closes");
+  Check(epocanva_backend_close(backend) == EPOCANVA_OK, "consented backend closes");
+  backend = OpenBackend(model, digest, root.u8string());
+  session = OpenSession(backend, context, 1);
+  learn::Authorization restored;
+  Check(repository.ReadAuthorization(&restored) == learn::Status::kOk && restored.enabled &&
+        restored.generation == permission.authorization.generation, "restart preserves consent");
+  {
+    epocanva::backend::ScopedLearningAccess scope(permission);
+    Check(SelectAndAcknowledge(session, access), "restarted backend reads and learns");
+  }
+  permission.current = [] { return false; };
+  {
+    epocanva::backend::ScopedLearningAccess scope(permission);
+    Check(!SelectAndAcknowledge(session, access, false), "live field revocation blocks backend learning");
+  }
+  permission.current = [] { return true; };
+  Check(repository.SetAuthorization(false, true) == learn::Status::kOk, "pipeline revoke and clear");
+  {
+    epocanva::backend::ScopedLearningAccess scope(permission);
+    Check(!SelectAndAcknowledge(session, access), "old backend generation cannot resurrect learning");
+  }
+  Check(epocanva_backend_session_close(session) == EPOCANVA_OK, "revoked session closes");
+  Check(epocanva_backend_close(backend) == EPOCANVA_OK, "revoked backend closes");
 }
 }  // namespace
 
@@ -234,6 +305,7 @@ int main(int argc, char** argv) {
         "clearing restores the default candidate order");
   Check(epocanva_backend_session_close(session) == EPOCANVA_OK, "paused session closes");
   Check(epocanva_backend_close(backend) == EPOCANVA_OK, "paused backend closes");
+  ConsentPipeline(model_path, digest, scratch / "consented-pipeline");
   std::filesystem::remove_all(scratch, error);
   if (failures != 0) return 1;
   std::cout << "RESULT PASS\n";

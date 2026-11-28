@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -61,34 +62,38 @@ struct UnifiedBackendConfig {
   bool morphology_enabled = false;
   // Mirrors ProductSettings: contextual abbreviation expansion is on by default.
   bool abbreviation_enabled = true;
-  // Existing local preferences are read for ranking whenever this root is supplied,
-  // even while recording is paused. Writes additionally require both flags below.
+  // Product roots are supplied only after explicit durable consent. Revocation
+  // invalidates this startup generation across all existing host processes.
   std::filesystem::path learning_root;
   bool learning_recording_enabled = false;
-  // Hard gate: product builds leave this false because no OS-enforced field-permission
-  // lock covers the queued worker call chain. Tests and a future proven lock may set it.
+  std::uint64_t learning_authorization_generation = 0;
+  // True only after durable consent; never true in a default product config.
   bool learning_writes_trusted = false;
   bool operator==(const UnifiedBackendConfig& rhs) const {
     return std::tie(enabled, use_rime, allow_test_fixture, active_profile_id,
                     max_candidates, completion_enabled, spelling_enabled,
                     morphology_enabled, abbreviation_enabled, learning_root,
-                    learning_recording_enabled, learning_writes_trusted) ==
+                    learning_recording_enabled, learning_authorization_generation, learning_writes_trusted) ==
            std::tie(rhs.enabled, rhs.use_rime, rhs.allow_test_fixture,
                     rhs.active_profile_id, rhs.max_candidates, rhs.completion_enabled,
                     rhs.spelling_enabled, rhs.morphology_enabled, rhs.abbreviation_enabled,
-                    rhs.learning_root, rhs.learning_recording_enabled,
+                    rhs.learning_root, rhs.learning_recording_enabled, rhs.learning_authorization_generation,
                     rhs.learning_writes_trusted) &&
            profiles == rhs.profiles;
   }
 };
 
 // Contains no COM object. Revoked on target loss/privacy refusal before retirement.
-// This only cancels queued work; it is not an OS field lock. Product operations therefore
-// disable personal learning. Results still require the STA's live target/permission gates.
+// This is an application capability, not an OS field lock. The worker checks it
+// again at every persistence step. Results also require the STA's live gates.
 struct BackendAccess {
   std::uint64_t context_target = 0;
   std::uint64_t generation = 0;
   std::shared_ptr<std::atomic<bool>> current;
+  // Only acknowledgement/persistence holds this mutex, never candidate search.
+  // Revocation sets current=false first, then waits for any in-flight write to
+  // finish/abort; after revocation returns no worker can publish under this grant.
+  std::shared_ptr<std::mutex> persistence_barrier = std::make_shared<std::mutex>();
   bool allowed() const {
     return context_target != 0 && generation != 0 && current &&
            current->load(std::memory_order_acquire);

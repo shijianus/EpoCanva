@@ -443,14 +443,24 @@ class Transaction {
   }
 
   Status Open(const std::filesystem::path& root, const Catalog& catalog,
-              bool create_directory) {
-    Status status = OpenRoot(root, create_directory);
+              bool create_directory, const Authorization* authorization = nullptr) {
+    Status status = OpenRoot(root, create_directory && authorization == nullptr);
     if (status != Status::kOk) return status;
-    if (missing_) return Status::kOk;
+    if (missing_) return authorization ? Status::kDenied : Status::kOk;
+    if (authorization) {
+      status = CheckAuthorization(*authorization);
+      if (status != Status::kOk) return status;
+    }
     // A directory-wide shared lock makes "clear all learning" serialise with every
     // per-namespace transaction. The file is empty and contains no personal data.
     status = LockAllDirectory(false);
     if (status != Status::kOk) return status;
+    if (authorization) {
+      // Grant/revoke cannot cross this shared directory lock until the entire
+      // atomic transaction has completed. Recheck after acquiring it.
+      status = CheckAuthorization(*authorization);
+      if (status != Status::kOk) return status;
+    }
 
     const std::wstring stem = directory_ + L"\\" + CatalogStem(catalog);
     data_path_ = stem + L".dat";
@@ -478,6 +488,52 @@ class Transaction {
   }
 
   bool missing() const { return missing_; }
+
+  Status ReadAuthorization(Authorization* out) {
+    if (!out) return Status::kInvalidFormat;
+    *out = {};
+    if (missing_) return Status::kOk;
+    Handle file;
+    bool absent = false;
+    BY_HANDLE_FILE_INFORMATION info = {};
+    auto status = OpenFile(directory_ + L"\\authorization", GENERIC_READ | READ_CONTROL,
+                           &file, &absent, &info);
+    if (status != Status::kOk || absent) return status;
+    if (info.nFileSizeHigh != 0 || info.nFileSizeLow > 64) return Status::kInvalidFormat;
+    std::string bytes(info.nFileSizeLow, '\0');
+    DWORD count_utf8_bytes = 0;
+    if (!::ReadFile(file.get(), bytes.data(), info.nFileSizeLow, &count_utf8_bytes, nullptr) ||
+        count_utf8_bytes != info.nFileSizeLow) return FailLast(IoStage::kRead);
+    constexpr char prefix[] = "epocanva-consent-v1\n";
+    if (bytes.compare(0, sizeof(prefix)-1, prefix) != 0) return Status::kInvalidFormat;
+    const auto end_utf8_byte = bytes.find('\n', sizeof(prefix)-1);
+    if (end_utf8_byte == std::string::npos) return Status::kInvalidFormat;
+    const auto digits = bytes.substr(sizeof(prefix)-1, end_utf8_byte-(sizeof(prefix)-1));
+    if (digits.empty() || digits.size() > 20 ||
+        !std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; }))
+      return Status::kInvalidFormat;
+    try { out->generation = std::stoull(digits); } catch (...) { return Status::kInvalidFormat; }
+    if (!out->generation || std::to_string(out->generation) != digits) return Status::kInvalidFormat;
+    const auto flag = bytes.substr(end_utf8_byte + 1);
+    if (flag != "0\n" && flag != "1\n") return Status::kInvalidFormat;
+    out->enabled = flag == "1\n";
+    return Status::kOk;
+  }
+
+  Status CheckAuthorization(const Authorization& expected) {
+    if (!expected.enabled || !expected.generation) return Status::kDenied;
+    Authorization current;
+    const auto status = ReadAuthorization(&current);
+    if (status != Status::kOk) return status;
+    return current.enabled && current.generation == expected.generation
+        ? Status::kOk : Status::kDenied;
+  }
+
+  Status WriteAuthorization(const Authorization& value) {
+    return Publish(directory_ + L"\\authorization", directory_ + L"\\authorization.tmp",
+        "epocanva-consent-v1\n" + std::to_string(value.generation) + "\n" +
+        (value.enabled ? "1\n" : "0\n"));
+  }
 
   Status Load(LearningStore* store, bool* read_only = nullptr) {
     if (missing_) return Status::kOk;
@@ -864,9 +920,60 @@ IoFailure LastIoFailure() noexcept { return g_last_io_failure; }
 WindowsLearningRepository::WindowsLearningRepository(std::filesystem::path root)
     : root_(std::move(root)) {}
 
+Status WindowsLearningRepository::ReadAuthorization(Authorization* out) const noexcept {
+  if (out) *out = {};
+  try {
+    Gate gate(Operation::kDeleteAll, {}); // consent metadata; no focused content
+    Transaction transaction(gate);
+    auto status = transaction.OpenRoot(root_, false);
+    if (status != Status::kOk) return status;
+    return transaction.ReadAuthorization(out);
+  } catch (...) { if (out) *out = {}; return Status::kIoError; }
+}
+
+Status WindowsLearningRepository::SetAuthorization(bool enabled, bool explicit_user_action,
+    Authorization* out) const noexcept {
+  if (out) *out = {};
+  if (!explicit_user_action) return Status::kDenied;
+  try {
+    Gate gate(Operation::kDeleteAll, {});
+    Transaction transaction(gate);
+    auto status = transaction.OpenRoot(root_, enabled);
+    if (status != Status::kOk || transaction.missing()) return status;
+    status = transaction.LockAllDirectory(true);
+    if (status != Status::kOk) return status;
+    Authorization previous;
+    status = transaction.ReadAuthorization(&previous);
+    if (status == Status::kInvalidFormat && !enabled) {
+      // A malformed consent file is already a durable deny. Keep it denied,
+      // but never let corruption prevent the user's explicit data removal.
+      return transaction.DeleteAllFiles();
+    }
+    if (status != Status::kOk) return status; // malformed consent cannot grant
+    if (previous.generation == UINT64_MAX) return Status::kRevisionExhausted;
+    const Authorization next{previous.generation + 1, enabled};
+    if (enabled && !previous.enabled) {
+      // An interrupted prior revoke may leave data. Never re-enable it.
+      status = transaction.DeleteAllFiles();
+      if (status != Status::kOk) return status;
+    }
+    // Disable before deletion: crash during cleanup leaves a durable deny.
+    status = transaction.WriteAuthorization(next);
+    if (status != Status::kOk) return status;
+    if (!enabled) {
+      status = transaction.DeleteAllFiles();
+      if (status != Status::kOk) return status;
+    }
+    if (out) *out = next;
+    return Status::kOk;
+  } catch (...) { return Status::kIoError; }
+}
+
 Status WindowsLearningRepository::Record(const Catalog& catalog,
-    const Selection& selection, const PrivacyCallback& privacy) const noexcept {
+    const Selection& selection, const PrivacyCallback& privacy,
+    const Authorization* authorization) const noexcept {
   ClearIoFailure();
+  if (authorization && (!authorization->enabled || !authorization->generation)) return Status::kDenied;
   try {
     Gate gate(Operation::kLearning, privacy, &selection);
     Status status = gate.Check();
@@ -876,7 +983,7 @@ Status WindowsLearningRepository::Record(const Catalog& catalog,
     status = ValidateSelection(*store, selection);
     if (status != Status::kOk) return status;
     Transaction transaction(gate);
-    status = transaction.Open(root_, catalog, true);
+    status = transaction.Open(root_, catalog, true, authorization);
     if (status != Status::kOk) return status;
     bool read_only = false;
     status = transaction.Load(store.get(), &read_only);
@@ -943,9 +1050,10 @@ Status WindowsLearningRepository::RecordFeedback(const Catalog& catalog,
 
 
 Status WindowsLearningRepository::LoadSnapshot(const Catalog& catalog,
-    const PrivacyCallback& privacy, Snapshot* out) const noexcept {
+    const PrivacyCallback& privacy, Snapshot* out, const Authorization* authorization) const noexcept {
   if (out != nullptr) *out = {};
   ClearIoFailure();
+  if (authorization && (!authorization->enabled || !authorization->generation)) return Status::kDenied;
   try {
     Gate gate(Operation::kRead, privacy);
     Status status = gate.Check();
@@ -954,7 +1062,7 @@ Status WindowsLearningRepository::LoadSnapshot(const Catalog& catalog,
     auto store = LearningStore::Create(catalog);
     if (!store) return Status::kInvalidCatalog;
     Transaction transaction(gate);
-    status = transaction.Open(root_, catalog, false);
+    status = transaction.Open(root_, catalog, false, authorization);
     if (status != Status::kOk) return status;
     status = transaction.Load(store.get());
     if (status != Status::kOk) return status;

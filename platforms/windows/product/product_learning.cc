@@ -5,6 +5,7 @@
 
 #include "engine/data_store/windows_learning_repository.h"
 #include "product_io.h"
+#include "product_settings.h"
 
 namespace epocanva {
 namespace product {
@@ -39,8 +40,16 @@ bool ClearAllLocalLearning(const ProductPaths& paths, std::wstring* why) {
   }
   try {
     learning::WindowsLearningRepository repository(paths.user_root);
-    const auto status = repository.DeleteAll(true);
-    if (status == learning::Status::kOk) return true;
+    const auto status = repository.SetAuthorization(false, true);
+    if (status == learning::Status::kOk) {
+      auto loaded = LoadProductSettings(paths.settings_file);
+      if (loaded.ok() && loaded.settings.learning_recording_enabled) {
+        loaded.settings.learning_recording_enabled = false;
+        std::string digest;
+        return SaveProductSettings(paths.settings_file, loaded.settings, &digest, why);
+      }
+      return true;
+    }
     if (why != nullptr) {
       *why = status == learning::Status::kBusy
           ? L"the learning store is in use; close the application and retry"
@@ -52,6 +61,18 @@ bool ClearAllLocalLearning(const ProductPaths& paths, std::wstring* why) {
     if (why != nullptr) *why = L"the learning store could not be cleared";
     return false;
   }
+}
+
+bool ApplyLearningAuthorization(const ProductPaths& paths, bool enabled, std::wstring* why) {
+  learning::WindowsLearningRepository repository(paths.user_root);
+  learning::Authorization current;
+  auto status = repository.ReadAuthorization(&current);
+  if (status == learning::Status::kOk && current.enabled == enabled) return true;
+  if (status == learning::Status::kOk) status = repository.SetAuthorization(enabled, true);
+  if (status == learning::Status::kOk) return true;
+  if (why) *why = L"Local learning consent could not be changed (" +
+      Utf8ToWide(std::string(learning::StatusName(status))) + L"). Retry after input has finished.";
+  return false;
 }
 
 }  // namespace product

@@ -39,9 +39,8 @@ struct ProductSettings {
   // suggestions are noisier.
   bool abbreviation_enabled = true;
   bool two_edit_spelling_enabled = false;
-  // User intent for durable local learning. Product builds currently force this to false
-  // at the execution boundary because the Windows field-permission lock does not cover
-  // the queued worker call chain. Existing local preferences are still used for ranking.
+  // Explicit user intent. Writes additionally need durable consent and a current
+  // observed-field capability on the worker. Defaults never grant consent.
   bool learning_recording_enabled = false;
   CandidateDisplay candidate_display = CandidateDisplay::kHost;
 
@@ -49,10 +48,8 @@ struct ProductSettings {
   bool valid() const;
 };
 
-// True only when this build can prove a field-permission lock across observation,
-// queueing, worker execution, event confirmation and persistence. It is false today:
-// the TSF permission verdict is a point-in-time query, not an OS-enforced lock held by
-// the worker. Do not flip this to true without the evidence described in the phase report.
+// Whether the consent-controlled feature is available. This is not the default
+// write setting or a claim of an OS-enforced field lock.
 bool ProductLearningWritesPermitted();
 
 enum class SettingsLoadStatus {

@@ -36,8 +36,8 @@ int main(int argc, char** argv) {
         "legacy settings keep expansion on and the noisier features opt-in");
   Check(old.ok() && !old.settings.learning_recording_enabled,
         "legacy settings default durable recording off");
-  Check(!ProductLearningWritesPermitted(),
-        "durable product learning stays closed without a proven field lock");
+  Check(ProductLearningWritesPermitted() && !ProductSettings{}.learning_recording_enabled,
+        "consent-controlled learning is available but defaults off");
   {
     ProductSettings wanted;
     wanted.learning_recording_enabled = true;
@@ -103,6 +103,16 @@ int main(int argc, char** argv) {
     std::wstring why;
     Check(ClearAllLocalLearning(paths, &why), "explicit clear removes learning data");
     Check(!LocalLearningDataPresent(paths), "clear leaves only empty locks");
+    epocanva::learning::Authorization consent;
+    Check(repository.ReadAuthorization(&consent) == epocanva::learning::Status::kOk && !consent.enabled,
+          "clear durably revokes consent");
+    Check(ApplyLearningAuthorization(paths, true, &why), "settings explicit opt-in grants consent");
+    Check(repository.ReadAuthorization(&consent) == epocanva::learning::Status::kOk && consent.enabled,
+          "settings grant is readable by a new engine");
+    const auto old_generation = consent.generation;
+    Check(ApplyLearningAuthorization(paths, false, &why), "settings opt-out revokes immediately");
+    Check(repository.ReadAuthorization(&consent) == epocanva::learning::Status::kOk &&
+          !consent.enabled && consent.generation > old_generation, "settings revoke advances generation");
   }
   if (failures) return 1;
   std::cout << "PASS extended settings contract\n";

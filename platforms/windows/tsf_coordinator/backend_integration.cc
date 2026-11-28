@@ -28,6 +28,9 @@ void ContextCoordinator::SetBackendAccess(const engine::BackendAccess& access) {
 }
 void ContextCoordinator::RevokeBackendAccess() {
   if (backend_access_.current) backend_access_.current->store(false, std::memory_order_release);
+  if (backend_access_.persistence_barrier) {
+    const std::lock_guard<std::mutex> barrier(*backend_access_.persistence_barrier);
+  }
 }
 SubmitStatus ContextCoordinator::SubmitBackendWork(engine::BackendWork work, WorkId* id) {
   if (!id || !unified_backend()) return RecordSubmit(SubmitStatus::kInvalidRequest);

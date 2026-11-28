@@ -46,6 +46,14 @@ IoFailure LastIoFailure() noexcept;
 // call and must already have confirmed the host edit. A callback is not that lock.
 using PrivacyCallback = std::function<Access()>;
 
+// Durable consent generation, not a text offset or a host identity. A queued
+// event carries the generation observed before it was queued; it never upgrades
+// itself to a later grant. Zero is the default, ungranted state.
+struct Authorization {
+  std::uint64_t generation = 0;
+  bool enabled = false;
+};
+
 // Windows 10 (1709+) persistence of admitted dictionary IDs and aggregate counts. No
 // text, keystrokes, host identifiers, telemetry, or network APIs are accepted.
 // The ordinary Windows host process is NOT network-sandboxed by this adapter.
@@ -71,8 +79,17 @@ class WindowsLearningRepository {
  public:
   explicit WindowsLearningRepository(std::filesystem::path root);
 
+  // Read performs no creation or maintenance. Grant/revoke are explicit controls;
+  // revoke also removes data while holding the same cross-process lock used by
+  // authorized writes. A successful revoke is a linearization barrier. kBusy
+  // means it did not complete and must not be presented as a successful revoke.
+  Status ReadAuthorization(Authorization* out) const noexcept;
+  Status SetAuthorization(bool enabled, bool explicit_user_action,
+                          Authorization* out = nullptr) const noexcept;
+
   Status Record(const Catalog& catalog, const Selection& selection,
-                const PrivacyCallback& privacy) const noexcept;
+                const PrivacyCallback& privacy,
+                const Authorization* authorization = nullptr) const noexcept;
   Status RecordFeedback(const Catalog& catalog, FeedbackKind kind,
                         std::string_view candidate_id,
                         std::string_view normalized_identity,
@@ -80,7 +97,7 @@ class WindowsLearningRepository {
                         std::uint64_t generation, bool explicit_user_action,
                         const PrivacyCallback& privacy) const noexcept;
   Status LoadSnapshot(const Catalog& catalog, const PrivacyCallback& privacy,
-                      Snapshot* out) const noexcept;
+                      Snapshot* out, const Authorization* authorization = nullptr) const noexcept;
 
   // Explicit user management is distinct from focused-field learning permission.
   // Delete works even with learning OFF or no field context; it does not invoke

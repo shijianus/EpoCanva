@@ -1,5 +1,6 @@
 // Unified backend C ABI adapter. All handles and API calls stay on executor's worker.
 #include "engine_executor_internal.h"
+#include "../../../engine/backend/learning_access.h"
 
 #include <algorithm>
 #include <limits>
@@ -162,10 +163,8 @@ class UnifiedEngineBackend final : public EngineBackend {
     options.profiles = resources.data(); options.profile_count = static_cast<std::uint32_t>(resources.size());
     options.allow_test_fixture = config_.allow_test_fixture ? 1u : 0u;
     options.rime_options = config_.use_rime ? &rime : nullptr;
-    // The root is used for reads even when recording is paused. The backend's write gate
-    // still requires learning_enabled on the request; this adapter only sets that when
-    // learning_writes_trusted is true (never in a product build until a real field lock
-    // covers the queued worker path).
+    // Default product configs have no learning root. Consented runtimes retain
+    // their original authorization generation for every queued worker call.
     const std::string learning_root = config_.learning_root.u8string();
     if (!learning_root.empty()) options.learning_root = View(learning_root);
     const auto status = epocanva_backend_open_profiles(&options, &backend_);
@@ -192,6 +191,11 @@ class UnifiedEngineBackend final : public EngineBackend {
     auto found = clients_.find(id);
     if (found == clients_.end()) { result.backend_status = EPOCANVA_INVALID_HANDLE; return result; }
     auto& client = found->second;
+    const epocanva::backend::LearningAccess learning_access{
+        {config_.learning_authorization_generation,
+         config_.learning_writes_trusted && config_.learning_recording_enabled},
+        [&client, &work] { return client.access.allowed() && work.access.allowed(); }};
+    const epocanva::backend::ScopedLearningAccess learning_scope(learning_access);
     if (client.access.context_target != work.access.context_target ||
         client.access.generation != work.access.generation) {
       result.backend_status = EPOCANVA_CONTEXT_MISMATCH; return result;
@@ -200,8 +204,8 @@ class UnifiedEngineBackend final : public EngineBackend {
     auto request = Header<epocanva_backend_request>();
     request.context = {work.access.context_target, work.access.generation,
         static_cast<std::uint32_t>(allowed ? EPOCANVA_PRIVACY_NORMAL : EPOCANVA_PRIVACY_UNKNOWN), 0};
-    // Reads use the root regardless of this flag; a positive value is required for a
-    // durable write. Product builds keep learning_writes_trusted false.
+    // Durable writes require explicit consent, a current field and a confirmed
+    // selected candidate. The repository rechecks generation under its lock.
     request.learning_enabled =
         (allowed && config_.learning_writes_trusted && config_.learning_recording_enabled)
             ? 1u : 0u;
@@ -278,9 +282,14 @@ class UnifiedEngineBackend final : public EngineBackend {
         if (status != EPOCANVA_OK) client.faulted = true;
         return result;
       case BackendOperation::kAcknowledgeCommit: {
+        std::unique_lock<std::mutex> barrier;
+        if (request.learning_enabled && client.access.persistence_barrier)
+          barrier = std::unique_lock<std::mutex>(*client.access.persistence_barrier);
+        const bool still_allowed = client.access.allowed() && work.access.allowed();
+        if (!still_allowed) { request.learning_enabled = 0; request.context.privacy_class = EPOCANVA_PRIVACY_UNKNOWN; }
         auto ack = Header<epocanva_backend_ack_result>();
         status = epocanva_backend_ack_commit(client.session, &request, work.commit_token,
-                                            work.host_applied && allowed ? 1u : 0u, &ack);
+                                            work.host_applied && still_allowed ? 1u : 0u, &ack);
         result.acknowledgement = {status, ack.consumed, ack.learned, ack.context_advanced, ack.persistence_status};
         result.backend_status = status;
         return result;

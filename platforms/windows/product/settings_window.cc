@@ -328,12 +328,12 @@ bool SettingsWindow::OnCreate() {
   CreateControl(L"BUTTON", L"Local learning", BS_GROUPBOX, 0, margin, 610,
                 left_width, 112);
   CreateControl(L"STATIC",
-                L"Recording is unavailable in this alpha: the Windows field-permission "
-                L"lock is not proven for the queued worker path. Existing local "
-                L"preferences, if any, still affect candidate order.",
+                L"Off by default. Enable to remember candidates you explicitly select. "
+                L"Enabling applies after restarting the typing app. Turning it off "
+                L"clears saved learning immediately.",
                 SS_LEFT, 0, margin + 14, 632, left_width - 28, 46);
   learning_enabled_ = CreateControl(
-      L"BUTTON", L"Record confirmed candidate choices (unavailable)",
+      L"BUTTON", L"Learn my selected candidates on this device",
       BS_AUTOCHECKBOX | WS_TABSTOP, ui::kLearningEnabled, margin + 14, 682,
       left_width - 28, 20);
 
@@ -782,6 +782,8 @@ void SettingsWindow::ClearLearning() {
     return;
   }
   SetSaveStatus(L"Local learning data cleared. Basic input is unaffected.");
+  settings_.learning_recording_enabled = false;
+  ::SendMessageW(learning_enabled_, BM_SETCHECK, BST_UNCHECKED, 0);
   RefreshPathFields();
 }
 

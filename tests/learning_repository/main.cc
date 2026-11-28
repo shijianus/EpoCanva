@@ -5,6 +5,8 @@
 #include <winioctl.h>
 
 #include <algorithm>
+#include <atomic>
+#include <future>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -15,6 +17,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -355,7 +358,100 @@ void Privacy(const fs::path& base) {
   Cleanup(root);
 }
 
+void AuthorizationLifecycle(const fs::path& base) {
+  const auto root = NewRoot(base, L"authorization");
+  const auto other_root = NewRoot(base, L"authorization-other-user-root");
+  WindowsLearningRepository repository(root), other(other_root);
+  const auto catalog = TestCatalog();
+  Authorization initial;
+  Expect(repository.ReadAuthorization(&initial), Status::kOk, "missing consent reads as default deny");
+  Check(!initial.enabled && !initial.generation, "default consent has no generation");
+  Expect(repository.Record(catalog, Confirmed(), allow, &initial), Status::kDenied, "default write refused");
+  Snapshot snapshot;
+  Expect(repository.LoadSnapshot(catalog, allow, &snapshot, &initial), Status::kDenied, "default read refused");
+  Expect(repository.SetAuthorization(true, false), Status::kDenied, "no implicit grant");
+  Check(!fs::exists(StoreDirectory(root)), "default denial creates zero filesystem objects");
+
+  Authorization granted;
+  Expect(repository.SetAuthorization(true, true, &granted), Status::kOk, "explicit grant persisted");
+  Check(granted.enabled && granted.generation, "grant has nonzero generation");
+  Expect(repository.Record(catalog, Confirmed(), allow, &granted), Status::kOk, "granted event persisted");
+  {
+    WindowsLearningRepository reopened(root);
+    Authorization restored;
+    Expect(reopened.ReadAuthorization(&restored), Status::kOk, "restart reads consent");
+    Check(restored.enabled && restored.generation == granted.generation, "restart retains exact generation");
+    Expect(reopened.LoadSnapshot(catalog, allow, &snapshot, &restored), Status::kOk, "restart loads counts");
+    Check(!snapshot.words.empty() && snapshot.revision == 1, "restart restores learned counts");
+  }
+  Expect(other.LoadSnapshot(catalog, allow, &snapshot, &granted), Status::kDenied,
+         "another user root has no consent or shared state");
+  Check(!fs::exists(StoreDirectory(other_root)), "isolated root remains untouched");
+
+  // Park an asynchronous write before execution. A regrant must never upgrade
+  // this queued ticket, even though learning is enabled again by execution time.
+  std::promise<void> release_queue;
+  auto queued = std::async(std::launch::async, [&] {
+    release_queue.get_future().wait();
+    return repository.Record(catalog, Confirmed(), allow, &granted);
+  });
+  Expect(repository.SetAuthorization(false, true), Status::kOk, "revoke linearizes and deletes");
+  Check(!fs::exists(Leaf(root, L".dat")), "revoke removes durable counts");
+  Authorization next;
+  Expect(repository.SetAuthorization(true, true, &next), Status::kOk, "explicit regrant");
+  Check(next.generation > granted.generation, "generation never recycled");
+  release_queue.set_value();
+  Expect(queued.get(), Status::kDenied, "old queued write discarded after regrant");
+  Check(!fs::exists(Leaf(root, L".dat")), "old queue cannot resurrect counts");
+
+  // Park an in-flight transaction at its real temporary-file checkpoint.
+  // Revoke must report Busy until it can acquire the publication barrier.
+  std::promise<void> staged, resume;
+  auto resume_wait = resume.get_future();
+  std::atomic<bool> current{true};
+  auto in_flight = std::async(std::launch::async, [&] {
+    bool signaled = false;
+    return repository.Record(catalog, Confirmed(), [&] {
+      if (!signaled && fs::exists(Leaf(root, L".tmp"))) {
+        signaled = true; staged.set_value(); resume_wait.wait();
+      }
+      return current.load() ? Normal() : Access{};
+    }, &next);
+  });
+  auto staged_wait = staged.get_future();
+  const bool reached = staged_wait.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+  Check(reached, "real atomic transaction reaches staged checkpoint");
+  if (reached) Expect(repository.SetAuthorization(false, true), Status::kBusy,
+                      "revoke cannot overtake in-flight publication lock");
+  current = false;
+  resume.set_value();
+  Expect(in_flight.get(), Status::kDenied, "worker rechecks live permission before writing");
+  Expect(repository.SetAuthorization(false, true), Status::kOk, "revoke completes after worker cancellation");
+  Check(!fs::exists(Leaf(root, L".dat")) && !fs::exists(Leaf(root, L".tmp")),
+        "cancel and revoke leave no data or temporary records");
+  Expect(repository.Record(catalog, Confirmed(), allow, &next), Status::kDenied,
+         "completed revoke permanently invalidates ticket");
+
+  // Simulate debris after a process interruption following durable revoke.
+  WritePrivateFixture(Leaf(root, L".tmp"), "interrupted-stage");
+  WritePrivateFixture(Leaf(root, L".dat"), "interrupted-cleanup");
+  Expect(repository.SetAuthorization(true, true, &next), Status::kOk, "regrant finishes interrupted cleanup");
+  Check(!fs::exists(Leaf(root, L".dat")) && !fs::exists(Leaf(root, L".tmp")),
+        "restart cannot revive pre-revoke files");
+  Expect(repository.Record(catalog, Confirmed(), allow, &next), Status::kOk, "new authorized event works");
+  Expect(repository.SetAuthorization(false, true), Status::kOk, "explicit clear revokes and cleans");
+  WritePrivateFixture(StoreDirectory(root) / L"authorization", "damaged-consent");
+  WritePrivateFixture(Leaf(root, L".dat"), "remaining-record");
+  Expect(repository.SetAuthorization(true, true), Status::kInvalidFormat, "corrupt consent cannot grant");
+  Expect(repository.SetAuthorization(false, true), Status::kOk, "corrupt consent cannot block explicit clear");
+  Check(!fs::exists(Leaf(root, L".dat")), "clear deletes data despite corrupt consent");
+  Expect(repository.Record(catalog, Confirmed(), allow, &next), Status::kInvalidFormat,
+         "corrupt consent remains fail closed after clear");
+  Cleanup(root); Cleanup(other_root);
+}
+
 void Revocation(const fs::path& base) {
+  AuthorizationLifecycle(base);
   const auto root = NewRoot(base, L"revoke");
   const auto catalog = TestCatalog();
   WindowsLearningRepository repository(root);
@@ -899,7 +995,7 @@ void Feedback(const fs::path& base) {
   Cleanup(root);
 }
 
-void Concurrency(const fs::path& base) {
+void RunConcurrency(const fs::path& base) {
   const auto root = NewRoot(base, L"concurrency");
   WindowsLearningRepository repository(root);
   Expect(repository.Record(TestCatalog(), Confirmed(), allow), Status::kOk, "concurrency baseline");
@@ -1190,7 +1286,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (mode == L"acl") Acl(base);
     else if (mode == L"paths") Paths(base);
     else if (mode == L"symlinks") return Symlinks(base);
-    else if (mode == L"concurrency") Concurrency(base);
+    else if (mode == L"concurrency") RunConcurrency(base);
     else if (mode == L"faults") Faults(base);
     else return 2;
   } catch (...) {

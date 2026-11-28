@@ -26,6 +26,7 @@
 #include "engine/prediction/model.h"
 #include "engine/prediction/abbreviation.h"
 #include "context_text.h"
+#include "learning_access.h"
 #include <fstream>
 #include "engine/languages/ja/romaji_composer.h"
 #include "engine/languages/ko/two_set_composer.h"
@@ -534,7 +535,10 @@ void Personal(Session& session, const learn::Access& access, pred::PersonalCount
               std::vector<learn::PreferenceRecord>* preferences) {
   learn::Snapshot snapshot;
   if (session.backend->repository) {
-    auto status = session.backend->repository->LoadSnapshot(session.flow->catalog(), [access] { return access; }, &snapshot);
+    const auto* scope = epocanva::backend::active_learning_access;
+    auto status = session.backend->repository->LoadSnapshot(session.flow->catalog(),
+        [access, scope] { return !scope || scope->allowed() ? access : learn::Access{}; },
+        &snapshot, scope ? &scope->authorization : nullptr);
     if (status != learn::Status::kOk) return;
     session.flow->ImportLearning(snapshot, access);
   } else if (session.flow->ReadLearning(access, &snapshot) != learn::Status::kOk) return;
@@ -1287,13 +1291,19 @@ extern "C" epocanva_status EPOCANVA_ENGINE_CALL epocanva_backend_ack_commit(
     const bool access_allowed = session.CheckAccess(access) == EPOCANVA_OK;
     flow::Persist persist;
     if(session.backend->repository)persist=[&session](const learn::Selection& selected,const flow::PrivacyCallback& permission){
-      return session.backend->repository->Record(session.flow->catalog(),selected,permission);
+      const auto* scope = epocanva::backend::active_learning_access;
+      return session.backend->repository->Record(session.flow->catalog(), selected,
+          [&permission, scope] { return !scope || scope->allowed() ? permission() : learn::Access{}; },
+          scope ? &scope->authorization : nullptr);
     };
     const auto prior_context = access_allowed ? session.flow->Context(access) : std::vector<pred::LexemeId>{};
     flow::Commit committed;
     const bool has_commit = access_allowed && session.flow->ReadCommit(access, &committed) == flow::Status::kOk &&
         committed.token == token;
-    const auto result=session.flow->Acknowledge(token,applied!=0,[access]{return access;},persist);
+    const auto result=session.flow->Acknowledge(token,applied!=0,[access]{
+      const auto* scope = epocanva::backend::active_learning_access;
+      return !scope || scope->allowed() ? access : learn::Access{};
+    },persist);
     out->consumed=result.consumed;out->learned=result.learned;out->context_advanced=result.context_advanced;
     if (has_commit && result.status == flow::Status::kOk && result.consumed && applied &&
         !result.context_advanced && committed.lexeme_ids.empty()) {

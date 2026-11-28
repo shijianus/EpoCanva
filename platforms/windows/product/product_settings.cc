@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "product_io.h"
+#include "product_learning.h"
 
 namespace epocanva {
 namespace product {
@@ -293,10 +294,10 @@ std::string BuildSettingsText(const ProductSettings& settings) {
 }
 
 bool ProductLearningWritesPermitted() {
-  // A point-in-time permission query that can be revoked between queueing, worker
-  // execution and persistence is not the lock this flag claims. Keep durable product
-  // learning closed; the storage/bridge path is verified by backend.learning.*.
-  return false;
+  // Capability only: default user intent and durable consent are both OFF.
+  // The worker uses a live observed-field capability plus a durable generation
+  // rechecked under the persistence lock. This is not an OS-enforced field lock.
+  return true;
 }
 
 bool SaveProductSettings(const std::filesystem::path& path,
@@ -347,6 +348,7 @@ bool SaveSettingsBundle(const ProductPaths& paths, const ProductSettings& settin
   if (!EnsureUserDirectories(paths, why)) {
     return false;
   }
+  if (!ApplyLearningAuthorization(paths, settings.learning_recording_enabled, why)) return false;
   if (!SaveProductSettings(paths.settings_file, settings, settings_sha256, why)) {
     return false;
   }
