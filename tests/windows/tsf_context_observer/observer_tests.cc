@@ -464,7 +464,16 @@ int RunExternalText() {
 int RunNonCollapsedSelection() {
   CaseEnv env;
   if (!CreateHostAndDocument(&env, TestDocumentOptions{L"abcdef", 2, 2}, "noncollapsed")) {
-    return Finish();
+    for (const bool multiple : {false, true}) {
+    env.doc_a->store()->SetSelectionShapeForTest(!multiple, multiple);
+    env.observer->RequestRebind();
+    const auto refused = PumpUntilSettled(*env.observer, *env.host, 20000);
+    Check(!refused.final_state.has_published_target &&
+              refused.final_state.last_refusal_reason == ContextDropReason::kSelectionUnsupported,
+          "unsupported interim/multiple range is still refused", DescribeObserverSnapshot(refused.final_state));
+  }
+  env.doc_a->store()->SetSelectionShapeForTest(false, false);
+  return Finish();
   }
   if (!SubscribeAndBind(&env, env.doc_a, "noncollapsed")) {
     return Finish();
@@ -478,16 +487,13 @@ int RunNonCollapsedSelection() {
   const ObserverDriveResult driven =
       PumpUntilSettled(*env.observer, *env.host, 20000);
   Check(driven.settled, "noncollapsed: the observer settled", env.error);
-  Check(!driven.final_state.has_published_target,
-        "noncollapsed: no target was published for a range selection",
-        DescribeObserverSnapshot(driven.final_state));
-  Check(driven.final_state.last_refusal_reason ==
-            ContextDropReason::kSelectionNonCollapsed,
-        "noncollapsed: the refusal is explicit, not a clamp",
-        std::string(DescribeContextDropReason(
-            driven.final_state.last_refusal_reason)));
-  Check(env.sink.Count(SinkEvent::Kind::kBound) == binds_before,
-        "noncollapsed: no bind event was produced", "");
+  Check(driven.final_state.has_published_target,
+        "noncollapsed: a valid single range is writable", DescribeObserverSnapshot(driven.final_state));
+  Check(env.sink.Count(SinkEvent::Kind::kBound) == binds_before + 1,
+        "noncollapsed: a fresh range binding was published", "");
+  Check(env.sink.last_target().selection_start_utf16 == 1 &&
+            env.sink.last_target().selection_end_utf16 == 3,
+        "noncollapsed: both UTF-16 endpoints are preserved", "");
   Check(env.doc_a->text_utf16() == L"abcdef",
         "noncollapsed: the text was not touched", "");
 
@@ -504,8 +510,8 @@ int RunNonCollapsedSelection() {
   Check(env.sink.last_target().caret_utf16 == 4,
         "noncollapsed: the reopened caret is the real collapsed position",
         std::to_string(env.sink.last_target().caret_utf16));
-  Check(env.observer->Snapshot().selection_refusals >= 1,
-        "noncollapsed: the refusal is counted separately", "");
+  Check(env.observer->Snapshot().selection_refusals == 0,
+        "noncollapsed: a valid range is not a refusal", "");
   return Finish();
 }
 

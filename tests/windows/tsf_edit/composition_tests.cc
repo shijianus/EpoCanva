@@ -441,18 +441,47 @@ int RunSurrogateOffsetRejected() {
         "no composition was started", "");
   Check(!fixture.session->active_composition(), "no composition is active", "");
 
-  // The plan itself also refuses a non-collapsed selection and a negative offset.
+  // Range plans are valid; reversed endpoints and negative UTF-16 offsets are not.
   const EditPlanBuildResult non_collapsed =
       EditPlan::BuildBegin(fixture.session->identity(), "x", 1, 2);
-  Check(!non_collapsed.ok() &&
-            non_collapsed.status == EditPlanStatus::kSelectionNotCollapsed,
-        "a non-collapsed plan is refused at build time",
+  Check(non_collapsed.ok(),
+        "a non-collapsed plan preserves the range for in-session validation",
         DescribeEditPlanStatus(non_collapsed.status));
   const EditPlanBuildResult negative =
       EditPlan::BuildBegin(fixture.session->identity(), "x", -1, -1);
   Check(!negative.ok() && negative.status == EditPlanStatus::kInvalidSelection,
         "a negative UTF-16 offset is refused at build time",
         DescribeEditPlanStatus(negative.status));
+  for (const bool split_start : {false, true}) {
+    Fixture range_fixture;
+    auto options = Document(L"A\U0001F600B", 1);
+    options.initial_selection_start_utf16 = split_start ? 2 : 1;
+    options.initial_selection_end_utf16 = split_start ? 3 : 2;
+    if (!range_fixture.Init(options)) return Finish();
+    const auto plan = EditPlan::BuildCommit(range_fixture.session->identity(), "x",
+        options.initial_selection_start_utf16, options.initial_selection_end_utf16);
+    ExpectRejected(range_fixture.session->ApplySync(*plan.plan),
+        EditRejectReason::kSelectionInsideSurrogatePair, "either split UTF-16 endpoint is refused");
+    CheckText(range_fixture.document->text_utf16(), L"A\U0001F600B", "invalid endpoint leaves text intact");
+  }
+  for (const bool begin_composition : {false, true}) {
+    Fixture range_fixture;
+    auto options = Document(L"A\U0001F600\U00020000B", 1);
+    options.initial_selection_end_utf16 = 5;
+    if (!range_fixture.Init(options)) return Finish();
+    const auto plan = begin_composition
+        ? EditPlan::BuildBegin(range_fixture.session->identity(), "x", 1, 5)
+        : EditPlan::BuildCommit(range_fixture.session->identity(), "x", 1, 5);
+    ExpectStatus(range_fixture.session->ApplySync(*plan.plan), EditStatus::kApplied,
+                 "single range replacement applied");
+    CheckText(range_fixture.document->text_utf16(), L"AxB", "emoji and supplementary Han range replaced");
+    if (begin_composition) {
+      const auto cancel = EditPlan::BuildCancel(range_fixture.session->identity());
+      ExpectStatus(range_fixture.session->ApplySync(*cancel.plan), EditStatus::kApplied,
+                   "replacement composition cancelled");
+      CheckText(range_fixture.document->text_utf16(), L"AB", "cancel removes only the new composition");
+    }
+  }
   return Finish();
 }
 

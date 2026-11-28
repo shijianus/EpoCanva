@@ -116,7 +116,7 @@ class StressContractTests(unittest.TestCase):
         return {"format": "epocanva-editor-reference-measurements-v2", "mode": mode, "oracle": verifier.ORACLE,
                 "scope": verifier.SCOPE, "failure_reduction": verifier.REDUCTION,
                 "host_undo": "controlled-application-edit-session", "installed_host_acceptance": False,
-                "selection_replacement": "unsupported-rejected", "composition_observation": "session-range-utf16",
+                "selection_replacement": "single-range-utf16", "composition_observation": "session-range-utf16",
                 "result": "failed" if failed else "passed", "total_ops": total, "seeds": rows,
                 "malformed_replays_rejected": 6 if mode == "self-test" else 0,
                 "replay_minimization_negative_control": mode == "self-test"}

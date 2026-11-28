@@ -1,11 +1,11 @@
 // EpoCanva P3.7 -- the immutable edit plan handed to the TSF edit-session executor.
 //
 // WHAT A PLAN IS. A value-only description of one edit operation:
-//   BeginPreedit   start a composition at a collapsed caret and insert the preedit text
+//   BeginPreedit   start a composition over the selection and replace with preedit text
 //   UpdatePreedit  replace the text of the composition this writer started
 //   Commit         replace the composition text with the committed text and end it, or --
 //                  when no composition exists -- insert the committed text once at the
-//                  collapsed caret (the no-preedit commit path)
+//                  verified selection (the no-preedit commit path)
 //   Cancel         remove the text of the composition this writer started and end it
 //   EndOwnedComposition
 //                  end the composition this writer started WITHOUT SetText: the displayed
@@ -20,10 +20,9 @@
 //
 // UNITS (AGENTS.md section 5). `text_utf16` is UTF-16 code units. `selection_start_utf16` /
 // `selection_end_utf16` are ACP positions, i.e. UTF-16 code-unit offsets in the document.
-// They are not byte offsets, not caret columns and not grapheme clusters. Only a collapsed
-// selection is representable (start == end), because this round deliberately supports only a
-// controlled folded insertion point. A non-collapsed selection is not expressible rather than
-// silently collapsed.
+// Ordered endpoints represent one selection. Collapsed ranges insert; noncollapsed
+// ranges replace. Both endpoints are rechecked under the actual TSF write lock.
+// Cancelling removes the new composition; host Undo owns restoration of prior text.
 //
 // VALIDATION AT BUILD TIME. The text is converted with the P3.2 strict converter
 // (platforms/windows/text/text_encoding.*): malformed UTF-8, an unpaired surrogate or a
@@ -100,7 +99,7 @@ class EditPlan {
   EditPlan& operator=(EditPlan&&) noexcept = default;
   ~EditPlan() = default;
 
-  // Begin/Commit require a collapsed caret; `selection_start_utf16 == selection_end_utf16`.
+  // Begin/Commit require ordered nonnegative UTF-16 endpoints.
   static EditPlanBuildResult BuildBegin(ContextIdentity context,
                                         std::string_view preedit_utf8,
                                         std::int32_t selection_start_utf16,

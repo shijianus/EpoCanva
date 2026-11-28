@@ -612,7 +612,8 @@ struct ContextObserver::State {
     top->Release();
   }
 
-  void PublishTarget(LONG caret_utf16) {
+  void PublishTarget(const SelectionSnapshot& selection) {
+    const LONG caret_utf16 = selection.caret_utf16;
     selection_retry_attempts = 0;
     next_selection_retry_ms = 0;
     if (sink == nullptr || top_context == nullptr) {
@@ -650,7 +651,8 @@ struct ContextObserver::State {
     need_bind = false;
     ScopedDepth callback(callback_depth);
     sink->OnTargetBound(
-        top_context, ObservedTarget{context_id, generation, caret_utf16, last_bind_evidence});
+        top_context, ObservedTarget{context_id, generation, caret_utf16, last_bind_evidence,
+                                   selection.selection_start_utf16, selection.selection_end_utf16});
   }
 
   // --- notification handlers --------------------------------------------------------------
@@ -1025,7 +1027,7 @@ struct ContextObserver::State {
         bind_evidence = TargetBindingEvidence::kNone;
         return;
       }
-      PublishTarget(snapshot.caret_utf16);
+      PublishTarget(snapshot);
       return;
     }
     if (!reader->Begin(top_context)) {
@@ -1060,7 +1062,7 @@ struct ContextObserver::State {
       need_bind = false;
       return;
     }
-    PublishTarget(snapshot.caret_utf16);
+    PublishTarget(snapshot);
   }
 
   void Shutdown() {

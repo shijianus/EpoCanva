@@ -534,6 +534,7 @@ class ContextCoordinator {
   // then. Negative values are ignored (no clamp). Only the current binding is updated; the
   // caller must have matched the binding identity/generation.
   void ObserveRealCaret(LONG caret_utf16);
+  void ObserveRealSelection(LONG start_utf16, LONG end_utf16, LONG caret_utf16);
 
   // Invalidates the current binding: it stops being typeable immediately, its pending work
   // item is terminal as AbandonedStale, and the binding is moved into the bounded retirement
@@ -834,6 +835,8 @@ class ContextCoordinator {
   // on Applied/NoEdit; cleared by a new work item or a binding change.
   bool observed_caret_pending_ = false;
   LONG observed_caret_utf16_ = 0;
+  LONG selection_start_utf16_ = 0;
+  LONG selection_end_utf16_ = 0;
   // True only while SubmitEditPlan is inside session_->ApplyAsync. A synchronous edit's
   // OnEndEdit arrives during that call while phase_ may still be Idle; the real caret must
   // wait for the plan-derived view update instead of being overwritten by it.

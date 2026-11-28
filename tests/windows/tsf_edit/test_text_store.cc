@@ -391,6 +391,10 @@ HRESULT STDMETHODCALLTYPE TestTextStore::GetSelection(ULONG index, ULONG count,
   }
   selection[0] = selection_;
   *fetched = 1;
+  if (multiple_selections_for_test_ && count >= 2) {
+    selection[1] = selection_;
+    *fetched = 2;
+  }
   return S_OK;
 }
 

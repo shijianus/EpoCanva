@@ -110,6 +110,8 @@ struct ObservedTarget {
   std::uint64_t generation = 0;
   LONG caret_utf16 = 0;
   TargetBindingEvidence evidence = TargetBindingEvidence::kNone;
+  LONG selection_start_utf16 = -1;
+  LONG selection_end_utf16 = -1;
   bool valid() const { return context_id != 0 && generation != 0; }
 };
 
@@ -296,7 +298,7 @@ class ContextObserver : public TargetRevalidator {
   bool closed() const;
 
   // Non-blocking. Revalidates the real thread focus, advances a pending selection read, and
-  // publishes OnTargetBound when a fresh collapsed selection exists. Never waits, never
+  // publishes OnTargetBound when a fresh supported single selection exists. Never waits, never
   // pumps messages, never starts an edit session from inside a TSF notification.
   // Reentrant calls from a notification/listener or another Pump are refused.
   void Pump();

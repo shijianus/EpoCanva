@@ -96,6 +96,7 @@ enum class EditRejectReason : std::uint8_t {
   kEndCompositionFailed,
   kUncertainTextState,
   kContextStatusFailed,
+  kSetSelectionFailed,
 };
 
 const char* DescribeEditRejectReason(EditRejectReason reason);

@@ -152,7 +152,7 @@ def measurement(path, mode, total, negative_count, result):
     require(doc["format"] == "epocanva-editor-reference-measurements-v2" and doc["mode"] == mode and
             doc["oracle"] == ORACLE and doc["scope"] == SCOPE and doc["failure_reduction"] == REDUCTION and
             doc["host_undo"] == "controlled-application-edit-session" and doc["installed_host_acceptance"] is False and
-            doc["selection_replacement"] == "unsupported-rejected" and
+            doc["selection_replacement"] == "single-range-utf16" and
             doc["composition_observation"] == "session-range-utf16" and
             doc["result"] == result and integer(doc["total_ops"]) and doc["total_ops"] == total and
             integer(doc["malformed_replays_rejected"]) and doc["malformed_replays_rejected"] == negative_count and

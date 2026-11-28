@@ -126,9 +126,9 @@ EditPlanBuildResult EditPlan::BuildBegin(ContextIdentity context,
     return Failure(EditPlanStatus::kInvalidSelection,
                    "selection offsets are UTF-16 code units and cannot be negative");
   }
-  if (selection_start_utf16 != selection_end_utf16) {
-    return Failure(EditPlanStatus::kSelectionNotCollapsed,
-                   "only a collapsed (start == end) insertion point is supported");
+  if (selection_end_utf16 < selection_start_utf16) {
+    return Failure(EditPlanStatus::kInvalidSelection,
+                   "selection end precedes start in UTF-16 code units");
   }
   std::wstring text;
   EditPlanBuildResult failure;
@@ -175,9 +175,9 @@ EditPlanBuildResult EditPlan::BuildCommit(ContextIdentity context,
     return Failure(EditPlanStatus::kInvalidSelection,
                    "selection offsets are UTF-16 code units and cannot be negative");
   }
-  if (selection_start_utf16 != selection_end_utf16) {
-    return Failure(EditPlanStatus::kSelectionNotCollapsed,
-                   "only a collapsed (start == end) insertion point is supported");
+  if (selection_end_utf16 < selection_start_utf16) {
+    return Failure(EditPlanStatus::kInvalidSelection,
+                   "selection end precedes start in UTF-16 code units");
   }
   std::wstring text;
   EditPlanBuildResult failure;

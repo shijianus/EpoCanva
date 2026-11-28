@@ -331,6 +331,10 @@ class TestTextStore final : public ITextStoreACP,
   // Copy for assertions. The store itself is the only writer after construction.
   std::wstring text_utf16() const;
   LONG text_length_utf16() const;
+  void SetSelectionShapeForTest(bool interim, bool multiple) {
+    selection_.style.fInterimChar = interim;
+    multiple_selections_for_test_ = multiple;
+  }
   LONG selection_start_utf16() const;
   LONG selection_end_utf16() const;
   TestStoreDiagnostics diagnostics() const;
@@ -359,6 +363,7 @@ class TestTextStore final : public ITextStoreACP,
   TestStoreOptions options_;
   std::wstring text_utf16_;
   TS_SELECTION_ACP selection_{};
+  bool multiple_selections_for_test_ = false;
 
   IUnknown* sink_unknown_ = nullptr;         // AddRef'd, exactly the pointer TSF advised
   ITextStoreACPSink* sink_ = nullptr;        // QI(ITextStoreACPSink), AddRef'd

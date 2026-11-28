@@ -2,7 +2,7 @@
 //
 // WHAT IS READ. The default selection's ACP extent, from the real ITfContext:
 //
-//   ITfContext::GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection, &fetched)
+//   ITfContext::GetSelection(ec, 0, 2, selections, &fetched)
 //   -> the TF_SELECTION's range is QI'd for ITfRangeACP
 //   -> ITfRangeACP::GetExtent(&anchor_acp, &length_acp)
 //
@@ -10,17 +10,10 @@
 // ACP (textstor.h) speaks, not bytes and not grapheme clusters. That is why every field in
 // this file carries `_utf16`.
 //
-// WHAT IS ACCEPTED. Only a collapsed insertion point (length_acp == 0), from the default
-// selection, over a range that exposes ITfRangeACP, with a non-negative anchor and an
-// active end of TF_AE_START/TF_AE_END. Everything else is refused with a distinct status:
-//   * length_acp != 0                 -> kNonCollapsed
-//   * no ITfRangeACP / fInterimChar   -> kUnsupportedShape (a composed interim character
-//     or a non-ACP range is not a stable insertion point)
-//   * TF_AE_NONE                      -> kUnsupportedShape (the default selection's active
-//     end is not identifiable; this layer does not guess which end to use)
-//   * failed call / refused lock      -> kSessionUnavailable / kContextUnavailable
-// There is NO clamp and NO fallback offset: a caller that cannot get kOk must close
-// admission for the context instead of reusing an older caret.
+// WHAT IS ACCEPTED. One ACP range with ordered nonnegative UTF-16 endpoints and
+// an identifiable active end. Both collapsed and noncollapsed ranges are writable.
+// Two returned selections, interim characters and unidentified active ends are
+// unsupported. No failed read reuses an older selection or invents an offset.
 //
 // THE COOKIE. ITfContext::GetSelection requires a real edit cookie. This module offers two
 // real sources and invents none:
@@ -47,9 +40,9 @@ namespace tsf {
 namespace context {
 
 enum class SelectionReadStatus : std::uint8_t {
-  kOk = 0,              // a collapsed insertion point; caret_utf16 is valid
+  kOk = 0,              // collapsed; all UTF-16 offsets are valid
   kNoSelection,         // the document reports no default selection
-  kNonCollapsed,        // the default selection is a range, not an insertion point
+  kNonCollapsed,        // valid single range; both UTF-16 endpoints are retained
   kUnsupportedShape,    // not an ACP range, an interim character, or no active end
   kSessionUnavailable,  // the read session could not be requested or the read failed
   kContextUnavailable,  // null/disconnected context
@@ -58,11 +51,15 @@ enum class SelectionReadStatus : std::uint8_t {
 
 const char* DescribeSelectionReadStatus(SelectionReadStatus status);
 
-// ACP positions are UTF-16 code units. `caret_utf16` is meaningful only for kOk.
+// ACP positions are UTF-16 code units. Offsets are meaningful only when ok() is true.
 struct SelectionSnapshot {
   SelectionReadStatus status = SelectionReadStatus::kSessionUnavailable;
   LONG caret_utf16 = 0;
-  bool ok() const { return status == SelectionReadStatus::kOk; }
+  LONG selection_start_utf16 = 0;
+  LONG selection_end_utf16 = 0;
+  bool collapsed() const { return selection_start_utf16 == selection_end_utf16; }
+  bool ok() const { return status == SelectionReadStatus::kOk ||
+                          status == SelectionReadStatus::kNonCollapsed; }
 };
 
 // Reads the default selection with a cookie the caller already holds. Makes no TSF call

@@ -2,6 +2,7 @@
 #include "composition_writer.h"
 
 #include <atomic>
+#include <limits>
 #include <utility>
 
 #include "module_lifetime.h"
@@ -102,28 +103,27 @@ bool ReadOneUnit(ITfRange* range, TfEditCookie edit_cookie, wchar_t* unit,
   return SUCCEEDED(*read_hr) && got == 1;
 }
 
-bool ReadCollapsedSelection(ITfContext* context, TfEditCookie edit_cookie,
+bool ReadSingleSelection(ITfContext* context, TfEditCookie edit_cookie,
                             ITfRange** range, LONG* start_utf16, LONG* length_utf16,
                             EditRejectReason* reason, HRESULT* result_hr) {
   *range = nullptr;
   *start_utf16 = 0;
   *length_utf16 = 0;
-  TF_SELECTION selection = {};
+  TF_SELECTION selections[2] = {};
   ULONG fetched = 0;
-  HRESULT hr = context->GetSelection(edit_cookie, TF_DEFAULT_SELECTION, 1, &selection,
-                                     &fetched);
-  if (FAILED(hr)) {
-    *reason = EditRejectReason::kNoSelection;
-    *result_hr = hr;
+  HRESULT hr = context->GetSelection(edit_cookie, 0, 2, selections, &fetched);
+  if (FAILED(hr) || fetched != 1 || selections[0].range == nullptr) {
+    for (auto& value : selections) if (value.range) value.range->Release();
+    *reason = fetched > 1 ? EditRejectReason::kMultipleSelections : EditRejectReason::kNoSelection;
+    *result_hr = FAILED(hr) ? hr : E_UNEXPECTED;
     return false;
   }
-  if (fetched != 1 || selection.range == nullptr) {
-    if (selection.range != nullptr) {
-      selection.range->Release();
-    }
-    *reason = fetched == 0 ? EditRejectReason::kNoSelection
-                           : EditRejectReason::kMultipleSelections;
-    *result_hr = E_UNEXPECTED;
+  const TF_SELECTION& selection = selections[0];
+  if (selection.style.fInterimChar ||
+      (selection.style.ase != TF_AE_START && selection.style.ase != TF_AE_END)) {
+    selection.range->Release();
+    *reason = EditRejectReason::kRangeUnavailable;
+    *result_hr = E_INVALIDARG;
     return false;
   }
 
@@ -140,7 +140,8 @@ bool ReadCollapsedSelection(ITfContext* context, TfEditCookie edit_cookie,
   LONG cch = 0;
   hr = acp->GetExtent(&anchor, &cch);
   acp->Release();
-  if (FAILED(hr) || anchor < 0 || cch < 0) {
+  if (FAILED(hr) || anchor < 0 || cch < 0 ||
+      anchor > (std::numeric_limits<LONG>::max)() - cch) {
     selection.range->Release();
     *reason = EditRejectReason::kRangeUnavailable;
     *result_hr = hr;
@@ -222,6 +223,40 @@ EditRejectReason CheckScalarBoundary(ITfRange* caret, TfEditCookie edit_cookie,
     return EditRejectReason::kSelectionInsideSurrogatePair;
   }
   return EditRejectReason::kNone;
+}
+
+EditRejectReason CheckSelectionBoundaries(ITfRange* selection, TfEditCookie cookie,
+                                          bool* verified, HRESULT* result_hr) {
+  *verified = false;
+  for (const TfAnchor anchor : {TF_ANCHOR_START, TF_ANCHOR_END}) {
+    ITfRange* endpoint = nullptr;
+    *result_hr = selection->Clone(&endpoint);
+    if (FAILED(*result_hr) || endpoint == nullptr) return EditRejectReason::kBoundaryUnverified;
+    *result_hr = endpoint->Collapse(cookie, anchor);
+    if (FAILED(*result_hr)) { endpoint->Release(); return EditRejectReason::kBoundaryUnverified; }
+    bool endpoint_verified = false;
+    const auto reason = CheckScalarBoundary(endpoint, cookie, &endpoint_verified, result_hr);
+    endpoint->Release();
+    if (reason != EditRejectReason::kNone || !endpoint_verified) return reason;
+  }
+  *verified = true;
+  return EditRejectReason::kNone;
+}
+
+HRESULT PlaceCaretAtRangeEnd(ITfContext* context, ITfRange* range, TfEditCookie cookie) {
+  if (range == nullptr) return E_UNEXPECTED;
+  ITfRange* caret = nullptr;
+  HRESULT hr = range->Clone(&caret);
+  if (FAILED(hr) || caret == nullptr) return FAILED(hr) ? hr : E_UNEXPECTED;
+  hr = caret->Collapse(cookie, TF_ANCHOR_END);
+  if (SUCCEEDED(hr)) {
+    TF_SELECTION selection{};
+    selection.range = caret;
+    selection.style.ase = TF_AE_END;
+    hr = context->SetSelection(cookie, 1, &selection);
+  }
+  caret->Release();
+  return hr;
 }
 
 }  // namespace
@@ -359,26 +394,21 @@ CompositionWriteOutcome CompositionWriter::Begin(const EditPlan& plan,
   LONG length = 0;
   EditRejectReason reason = EditRejectReason::kNone;
   HRESULT hr = S_OK;
-  if (!ReadCollapsedSelection(context, edit_cookie, &caret, &start, &length, &reason,
+  if (!ReadSingleSelection(context, edit_cookie, &caret, &start, &length, &reason,
                               &hr)) {
     outcome.status = EditStatus::kRejected;
     outcome.reason = reason;
     outcome.operation_hr = hr;
     return outcome;
   }
-  if (length != 0) {
-    caret->Release();
-    outcome.reason = EditRejectReason::kSelectionNotCollapsed;
-    return outcome;
-  }
   if (start != plan.selection_start_utf16() ||
-      plan.selection_start_utf16() != plan.selection_end_utf16()) {
+      length != plan.selection_end_utf16() - plan.selection_start_utf16()) {
     caret->Release();
     outcome.reason = EditRejectReason::kSelectionMoved;
     return outcome;
   }
   bool boundary_verified = false;
-  reason = CheckScalarBoundary(caret, edit_cookie, &boundary_verified, &hr);
+  reason = CheckSelectionBoundaries(caret, edit_cookie, &boundary_verified, &hr);
   if (reason == EditRejectReason::kSelectionInsideSurrogatePair) {
     caret->Release();
     outcome.reason = reason;
@@ -433,9 +463,9 @@ CompositionWriteOutcome CompositionWriter::Begin(const EditPlan& plan,
   termination_notifications_ = 0;
   current_text_utf16_.clear();
   composition_start_utf16_ = start;
-  composition_length_utf16_ = 0;
+  composition_length_utf16_ = length;
 
-  if (plan.text_utf16().empty()) {
+  if (plan.text_utf16().empty() && length == 0) {
     outcome.status = EditStatus::kApplied;
     outcome.composition_active = true;
     outcome.composition_start_utf16 = start;
@@ -546,25 +576,20 @@ CompositionWriteOutcome CompositionWriter::Commit(const EditPlan& plan,
   LONG length = 0;
   EditRejectReason reason = EditRejectReason::kNone;
   HRESULT hr = S_OK;
-  if (!ReadCollapsedSelection(context, edit_cookie, &caret, &start, &length, &reason,
+  if (!ReadSingleSelection(context, edit_cookie, &caret, &start, &length, &reason,
                               &hr)) {
     outcome.reason = reason;
     outcome.operation_hr = hr;
     return outcome;
   }
-  if (length != 0) {
-    caret->Release();
-    outcome.reason = EditRejectReason::kSelectionNotCollapsed;
-    return outcome;
-  }
   if (start != plan.selection_start_utf16() ||
-      plan.selection_start_utf16() != plan.selection_end_utf16()) {
+      length != plan.selection_end_utf16() - plan.selection_start_utf16()) {
     caret->Release();
     outcome.reason = EditRejectReason::kSelectionMoved;
     return outcome;
   }
   bool boundary_verified = false;
-  reason = CheckScalarBoundary(caret, edit_cookie, &boundary_verified, &hr);
+  reason = CheckSelectionBoundaries(caret, edit_cookie, &boundary_verified, &hr);
   caret->Release();
   if (reason == EditRejectReason::kSelectionInsideSurrogatePair) {
     outcome.reason = reason;
@@ -589,9 +614,9 @@ CompositionWriteOutcome CompositionWriter::Commit(const EditPlan& plan,
   hr = insert->InsertTextAtSelection(
       edit_cookie, 0, plan.text_utf16().c_str(),
       static_cast<LONG>(plan.text_utf16().size()), &inserted_range);
-  if (inserted_range != nullptr) {
-    inserted_range->Release();
-  }
+  const HRESULT caret_hr = SUCCEEDED(hr)
+      ? PlaceCaretAtRangeEnd(context, inserted_range, edit_cookie) : S_OK;
+  if (inserted_range != nullptr) inserted_range->Release();
   insert->Release();
   if (FAILED(hr)) {
     // The insertion call was issued and failed. Whether the store applied it is not
@@ -604,6 +629,14 @@ CompositionWriteOutcome CompositionWriter::Commit(const EditPlan& plan,
     outcome.text_may_have_changed = true;
     outcome.mutation_verified = false;
     outcome.composition_active = false;
+    uncertain_ = true;
+    return outcome;
+  }
+  if (FAILED(caret_hr)) {
+    outcome.status = EditStatus::kFailedAfterMutation;
+    outcome.reason = EditRejectReason::kSetSelectionFailed;
+    outcome.operation_hr = caret_hr;
+    outcome.text_may_have_changed = outcome.mutation_verified = true;
     uncertain_ = true;
     return outcome;
   }
@@ -670,7 +703,7 @@ CompositionWriteOutcome CompositionWriter::ReplaceToken(const EditPlan& plan,
   LONG length = 0;
   EditRejectReason reason = EditRejectReason::kNone;
   HRESULT hr = S_OK;
-  if (!ReadCollapsedSelection(context, edit_cookie, &caret, &start, &length, &reason,
+  if (!ReadSingleSelection(context, edit_cookie, &caret, &start, &length, &reason,
                               &hr)) {
     outcome.reason = reason;
     outcome.operation_hr = hr;
@@ -902,9 +935,6 @@ CompositionWriteOutcome CompositionWriter::FinishOwnedComposition(
 CompositionWriteOutcome CompositionWriter::ReplaceCompositionText(
     ITfContext* context, const std::wstring& new_text, bool verify_current_text,
     TfEditCookie edit_cookie) {
-  // `context` is intentionally unused: after a failed write no context read can classify the
-  // failure, so this function never reads through the context again.
-  (void)context;
   CompositionWriteOutcome outcome;
   ITfRange* range = nullptr;
   HRESULT hr = composition_->GetRange(&range);
@@ -939,7 +969,16 @@ CompositionWriteOutcome CompositionWriter::ReplaceCompositionText(
   hr = range->SetText(edit_cookie, 0, new_text.empty() ? nullptr : new_text.c_str(),
                       static_cast<LONG>(new_text.size()));
   if (SUCCEEDED(hr)) {
+    const HRESULT caret_hr = PlaceCaretAtRangeEnd(context, range, edit_cookie);
     range->Release();
+    if (FAILED(caret_hr)) {
+      uncertain_ = true;
+      outcome.status = EditStatus::kFailedAfterMutation;
+      outcome.reason = EditRejectReason::kSetSelectionFailed;
+      outcome.operation_hr = caret_hr;
+      outcome.text_may_have_changed = outcome.mutation_verified = true;
+      return outcome;
+    }
     current_text_utf16_ = new_text;
     composition_length_utf16_ = static_cast<LONG>(new_text.size());
     RefreshCompositionExtent();

@@ -34,8 +34,8 @@ constexpr std::uint64_t kSeeds[] = {0x5eed000000000001ULL, 0x5eed000000000002ULL
     0x5eed000000000003ULL, 0x5eed000000000004ULL, 0x5eed000000000005ULL};
 constexpr const char* kNames[] = {"insert", "delete", "caret-utf16", "selection-utf16",
                                  "undo", "invalid-state"};
-const std::array<std::u32string, 9> kText = {U"a", U"\u4e2d", U"\u00e9", U"\u3042",
-    U"\ud55c", U"\U0001f642", U"e\u0301", U"\U0001f469\u200d\U0001f4bb", U"ab"};
+const std::array<std::u32string, 10> kText = {U"a", U"\u4e2d", U"\u00e9", U"\u3042",
+    U"\ud55c", U"\U0001f642", U"e\u0301", U"\U0001f469\u200d\U0001f4bb", U"ab", U"\U00020000"};
 
 void Require(bool value, const char* what) {
   if (!value) throw std::runtime_error(what);
@@ -238,14 +238,6 @@ RunResult Run(const std::vector<Operation>& operations) {
       const auto& text = kText[operation.value % kText.size()];
       if (kind == 0) {
         if (model.start_utf16 != model.end_utf16) {
-          // Product contract currently refuses selection replacement; prove the
-          // refusal leaves both document and selection intact, never collapse it.
-          const auto begin = EditPlan::BuildBegin(session.identity(), Encode8(text),
-                                                  model.start_utf16, model.end_utf16);
-          const auto commit = EditPlan::BuildCommit(session.identity(), Encode8(text),
-                                                    model.start_utf16, model.end_utf16);
-          Require(begin.status == EditPlanStatus::kSelectionNotCollapsed &&
-                      commit.status == EditPlanStatus::kSelectionNotCollapsed, "noncollapsed insertion accepted");
           // A once-collapsed plan must not write over a selection that changed
           // in the host. Exercise the executor as well as the plan constructor.
           auto stale_selection = EditPlan::BuildCommit(session.identity(), Encode8(text),
@@ -253,11 +245,12 @@ RunResult Run(const std::vector<Operation>& operations) {
           Require(stale_selection.ok(), "collapsed selection fixture failed");
           Require(session.ApplySync(*stale_selection.plan).status == EditStatus::kRejected,
                   "host noncollapsed selection was overwritten");
-        } else {
+        }
+        {
           Capture();
           const bool composing = model.composition_start_utf16 >= 0;
           const LONG first_utf16 = composing ? model.composition_start_utf16 : model.start_utf16;
-          const LONG last_utf16 = composing ? first_utf16 + model.composition_extent_utf16 : first_utf16;
+          const LONG last_utf16 = composing ? first_utf16 + model.composition_extent_utf16 : model.end_utf16;
           const bool commit = operation.a % 3 == 0;
           auto plan = commit ? EditPlan::BuildCommit(session.identity(), Encode8(text), model.start_utf16, model.end_utf16)
               : composing ? EditPlan::BuildUpdate(session.identity(), Encode8(text))
@@ -374,7 +367,13 @@ RunResult Run(const std::vector<Operation>& operations) {
       }
       if (result.operations % 10000 == 0)
         result.resource_samples.push_back(Sample(result.operations, started_ms));
-      if (!result.mismatch.empty()) break;
+      if (!result.mismatch.empty()) {
+        std::printf("mismatch=%s operation=%zu kind=%u selection_utf16=%ld,%ld expected_utf16=%ld,%ld\n",
+            result.mismatch.c_str(), result.operations, kind,
+            document->selection_start_utf16(), document->selection_end_utf16(),
+            model.start_utf16, model.end_utf16);
+        break;
+      }
     }
     session.Close(); host->Shutdown();
     const auto cleanup = host->cleanup_report();
@@ -466,7 +465,7 @@ void WriteReport(const std::string& path, const std::vector<RunResult>& results,
             "\"scope\":\"controlled-real-tsf-edit-layer\",\n"
             "\"failure_reduction\":\"replay-and-minimize\",\n"
             "\"host_undo\":\"controlled-application-edit-session\",\n"
-            "\"selection_replacement\":\"unsupported-rejected\",\n"
+            "\"selection_replacement\":\"single-range-utf16\",\n"
             "\"composition_observation\":\"session-range-utf16\",\n"
             "\"installed_host_acceptance\":false,\n\"mode\":\"" << mode << "\",\n\"seeds\":[\n";
   std::size_t total_operations = 0;

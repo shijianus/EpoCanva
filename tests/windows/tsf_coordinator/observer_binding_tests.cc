@@ -370,6 +370,20 @@ int RunObservedBindAndType() {
   Check(env.clients->created().size() == 1,
         "observed-bind: exactly one engine client for one binding",
         std::to_string(env.clients->created().size()));
+  {
+    ControlledObservedEnv selected;
+    TestDocumentOptions range;
+    range.initial_text_utf16 = L"A\U0001F642\U00020000B";
+    range.initial_selection_start_utf16 = 1;
+    range.initial_selection_end_utf16 = 5;
+    if (!SetupControlledObserved(&selected, range, "observed-range")) return Finish();
+    const auto replacement = TypeKeyAndDrive(*selected.coordinator, *selected.host,
+        *selected.harness.executor, h.event, h.text, "observed-range: replace");
+    CheckOutcome(replacement.final_state, WorkOutcome::kApplied, "observed-range: composition applied");
+    CheckDocText(selected.doc_a->text_utf16(), L"AhB", "observed-range: both UTF-16 endpoints reached writer");
+    Check(selected.doc_a->selection_start_utf16() == 2 && selected.doc_a->selection_end_utf16() == 2,
+          "observed-range: collapsed after replacement", "");
+  }
   return Finish();
 }
 

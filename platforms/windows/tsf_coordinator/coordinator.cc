@@ -495,6 +495,14 @@ bool ContextCoordinator::EnsureTargetCurrent(const char* why,
 }
 
 void ContextCoordinator::ObserveRealCaret(LONG caret_utf16) {
+  ObserveRealSelection(caret_utf16, caret_utf16, caret_utf16);
+}
+
+void ContextCoordinator::ObserveRealSelection(LONG start_utf16, LONG end_utf16,
+                                               LONG caret_utf16) {
+  if (start_utf16 < 0 || end_utf16 < start_utf16) return;
+  selection_start_utf16_ = start_utf16;
+  selection_end_utf16_ = end_utf16;
   if (!bound_ || closed_ || caret_utf16 < 0) {
     return;
   }
@@ -601,6 +609,7 @@ BindStatus ContextCoordinator::BindImpl(ITfContext* context,
   next_permission_refresh_ms_ = 0;
   view_ = LocalDocumentView{};
   view_.caret_utf16 = initial_caret_utf16;
+  selection_start_utf16_ = selection_end_utf16_ = initial_caret_utf16;
   return BindStatus::kOk;
 }
 
@@ -2112,13 +2121,13 @@ void ContextCoordinator::SubmitEditPlan(const PlanDecision& decision,
       [this, &decision, &utf8]() -> EditPlanBuildResult {
         switch (decision.kind) {
           case PlanDecisionKind::kBegin:
-            return EditPlan::BuildBegin(identity_, utf8.utf8_bytes, decision.caret_utf16,
-                                        decision.caret_utf16);
+            return EditPlan::BuildBegin(identity_, utf8.utf8_bytes, selection_start_utf16_,
+                                        selection_end_utf16_);
           case PlanDecisionKind::kUpdate:
             return EditPlan::BuildUpdate(identity_, utf8.utf8_bytes);
           case PlanDecisionKind::kCommit:
-            return EditPlan::BuildCommit(identity_, utf8.utf8_bytes, decision.caret_utf16,
-                                         decision.caret_utf16);
+            return EditPlan::BuildCommit(identity_, utf8.utf8_bytes, selection_start_utf16_,
+                                         selection_end_utf16_);
           case PlanDecisionKind::kCancel:
             return EditPlan::BuildCancel(identity_);
           default:
@@ -2323,6 +2332,9 @@ void ContextCoordinator::EndWork(WorkOutcome outcome, RejectCause cause) {
       ++observed_caret_applied_;
     }
     observed_caret_pending_ = false;
+  }
+  if (outcome == WorkOutcome::kApplied) {
+    selection_start_utf16_ = selection_end_utf16_ = view_.caret_utf16;
   }
   pending_permission_ = PendingPermissionWork{};
 }

@@ -4,6 +4,7 @@
 #include "selection_reader.h"
 
 #include <atomic>
+#include <limits>
 #include <utility>
 
 #include "module_lifetime.h"
@@ -55,21 +56,16 @@ SelectionSnapshot ReadSelectionWithCookie(ITfContext* context,
     snapshot.status = SelectionReadStatus::kContextUnavailable;
     return snapshot;
   }
-  TF_SELECTION selection = {};
+  TF_SELECTION selections[2] = {};
   ULONG fetched = 0;
-  const HRESULT get_hr = context->GetSelection(edit_cookie, TF_DEFAULT_SELECTION, 1,
-                                               &selection, &fetched);
-  if (FAILED(get_hr)) {
-    snapshot.status = StatusForGetSelectionHr(get_hr);
+  const HRESULT get_hr = context->GetSelection(edit_cookie, 0, 2, selections, &fetched);
+  if (FAILED(get_hr) || fetched != 1 || selections[0].range == nullptr) {
+    for (auto& value : selections) if (value.range) value.range->Release();
+    snapshot.status = FAILED(get_hr) ? StatusForGetSelectionHr(get_hr)
+        : fetched > 1 ? SelectionReadStatus::kUnsupportedShape : SelectionReadStatus::kNoSelection;
     return snapshot;
   }
-  if (fetched != 1 || selection.range == nullptr) {
-    if (selection.range != nullptr) {
-      selection.range->Release();
-    }
-    snapshot.status = SelectionReadStatus::kNoSelection;
-    return snapshot;
-  }
+  const TF_SELECTION& selection = selections[0];
   ITfRange* range = selection.range;  // owned by the TF_SELECTION we must release
   // Only the default selection with an identifiable active end is accepted. TF_AE_NONE is
   // documented as typical for non-default selections; guessing the active end here would
@@ -97,20 +93,17 @@ SelectionSnapshot ReadSelectionWithCookie(ITfContext* context,
     snapshot.status = SelectionReadStatus::kSessionUnavailable;
     return snapshot;
   }
-  if (length_utf16 != 0) {
-    // Non-collapsed. A negative length is likewise not a collapsed caret; it is refused
-    // rather than normalized.
-    snapshot.status = SelectionReadStatus::kNonCollapsed;
-    return snapshot;
-  }
-  if (anchor_utf16 < 0) {
-    // An ACP anchor outside the document is not clamped to zero: an invented position is
-    // worse than no position.
+  if (anchor_utf16 < 0 || length_utf16 < 0 ||
+      anchor_utf16 > (std::numeric_limits<LONG>::max)() - length_utf16) {
     snapshot.status = SelectionReadStatus::kUnsupportedShape;
     return snapshot;
   }
-  snapshot.status = SelectionReadStatus::kOk;
-  snapshot.caret_utf16 = anchor_utf16;
+  snapshot.status = length_utf16 == 0 ? SelectionReadStatus::kOk
+                                     : SelectionReadStatus::kNonCollapsed;
+  snapshot.selection_start_utf16 = anchor_utf16;
+  snapshot.selection_end_utf16 = anchor_utf16 + length_utf16;
+  snapshot.caret_utf16 = selection.style.ase == TF_AE_START
+      ? snapshot.selection_start_utf16 : snapshot.selection_end_utf16;
   return snapshot;
 }
 

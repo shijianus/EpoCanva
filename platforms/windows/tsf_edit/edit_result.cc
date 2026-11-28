@@ -93,6 +93,8 @@ const char* DescribeEditRejectReason(EditRejectReason reason) {
       return "EndCompositionFailed";
     case EditRejectReason::kUncertainTextState:
       return "UncertainTextState";
+    case EditRejectReason::kSetSelectionFailed:
+      return "SetSelectionFailed";
     case EditRejectReason::kContextStatusFailed:
       return "ContextStatusFailed";
   }

@@ -2,7 +2,7 @@
 //
 // WHAT IT DOES. Given an immutable EditPlan and the edit cookie TSF supplied to
 // ITfEditSession::DoEditSession, this class performs exactly one operation:
-//   Begin    ITfContextComposition::StartComposition at the verified collapsed caret, then
+//   Begin    ITfContextComposition::StartComposition over the verified single selection, then
 //            ITfRange::SetText for the preedit text;
 //   Update   ITfRange::SetText over the composition range this writer owns;
 //   Commit   ITfRange::SetText with the committed text and ITfComposition::EndComposition,
@@ -18,13 +18,13 @@
 // document. Before every Update/Commit/Cancel it reads the composition range back and
 // compares it with the text this writer last wrote; a mismatch is refused
 // (kCompositionRangeMismatch) instead of deleting or replacing text it does not own. The
-// only reads it performs are bounded: the collapsed selection, one code unit on each side of
-// the caret, and its own composition range. It never reads the document as a whole and never
+// only reads it performs are bounded: the selection endpoints, one UTF-16 code unit on each side of
+// each endpoint, and its own composition range. It never reads the document as a whole and never
 // reads anything to classify a failed write.
 //
 // UNITS. All offsets and lengths are UTF-16 code units (ACP). The caret is checked against
-// the plan's expected collapsed position and against a scalar-value boundary: a position in
-// the middle of a surrogate pair is refused before StartComposition. There is no clamp and no
+// the plan's expected UTF-16 endpoints and scalar-value boundaries: an endpoint in
+// the middle of a surrogate pair is refused before mutation. There is no clamp and no
 // grapheme claim.
 //
 // FAILURE. A failed write call (SetText / InsertTextAtSelection) is kFailedPossiblyMutated:

@@ -116,6 +116,10 @@ void ObservedBindingController::OnTargetBound(ITfContext* context,
   switch (status) {
     case BindStatus::kOk:
       coordinator_.SetBackendAccess(clients_.CurrentBackendAccess());
+      if (target.selection_start_utf16 >= 0) {
+        coordinator_.ObserveRealSelection(target.selection_start_utf16,
+                                           target.selection_end_utf16, target.caret_utf16);
+      }
       ++diagnostics_.binds_ok;
       rebind_pending_ = false;
       return;
@@ -160,7 +164,8 @@ void ObservedBindingController::OnOwnEditCompleted(
     ++diagnostics_.own_edits_stale;
     return;
   }
-  coordinator_.ObserveRealCaret(selection.caret_utf16);
+  coordinator_.ObserveRealSelection(selection.selection_start_utf16,
+                                     selection.selection_end_utf16, selection.caret_utf16);
   ++diagnostics_.own_edit_updates;
 }
 
@@ -180,7 +185,8 @@ void ObservedBindingController::OnHostEditCompleted(
   // Host-owned text: the document changed through the host's own input path. The binding
   // and engine client stay; only the caret mirror is updated. The coordinator never
   // re-reads or re-writes this text.
-  coordinator_.ObserveRealCaret(selection.caret_utf16);
+  coordinator_.ObserveRealSelection(selection.selection_start_utf16,
+                                     selection.selection_end_utf16, selection.caret_utf16);
   ++diagnostics_.host_edit_updates;
 }
 
