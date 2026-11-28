@@ -1,6 +1,6 @@
 {
   "format": "epocanva-m1-owner-decisions-v1",
-  "decision": "pending_product_owner",
+  "decision": "approved",
   "scope": "Windows internal unsigned M1; Android and public release deferred",
   "STRESS-RESOURCE": {
     "scope": "controlled-real-tsf-edit-layer",
@@ -20,7 +20,13 @@
     "measurement_scope": "500000 operations, five seeds, independent scalar oracle, zero mismatches, zero live stores/sinks after each teardown",
     "rationale": "64 MiB working-set peak, 32 MiB private peak and 4 MiB retained-growth limits allow Windows allocator variation while bounding a sustained leak. These apply only to the controlled editor harness, not the full dictionary-loaded product (observed about 450 MiB working set).",
     "apply_to": "tests/editor_reference_model/resource-policy.json",
-    "approval": null
+    "approval": {
+      "owner": "project owner (current task user)",
+      "record_id": "m1-stress-resource-20261128",
+      "approved_date": "2026-11-28",
+      "channel": "explicit reply in this Codex task",
+      "owner_reply": "批准这四项上限"
+    }
   },
   "defaults": {
     "product_learning_writes": false,
@@ -28,5 +34,5 @@
     "runtime_network": false,
     "public_release": false
   },
-  "owner_action": "Approve the four suggested limits explicitly; this proposal is not an approval and does not modify the enforced resource policy."
+  "owner_action": "The project owner explicitly approved all four suggested limits in this task on 2026-11-28. Apply only to the controlled editor harness; this does not approve public release or attest installed-host acceptance."
 }

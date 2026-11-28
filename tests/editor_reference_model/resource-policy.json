@@ -1,12 +1,20 @@
 {
   "format": "epocanva-editor-resource-policy-v1",
   "scope": "controlled-real-tsf-edit-layer",
-  "decision": "pending_product_owner",
-  "approval": null,
+  "decision": "approved",
+  "approval": {
+    "owner": "project owner (current task user)",
+    "record_id": "m1-stress-resource-20261128",
+    "record": {
+      "path": "docs/approvals/m1-owner-decisions.json",
+      "sha256": "b741f084fecdedd16737c1d19c7e3a9d16cd8bbc687975545e655050197f8294",
+      "bytes": 1848
+    }
+  },
   "limits": {
-    "peak_working_set_bytes": null,
-    "peak_private_bytes": null,
-    "working_set_growth_bytes": null,
-    "private_growth_bytes": null
+    "peak_working_set_bytes": 67108864,
+    "peak_private_bytes": 33554432,
+    "working_set_growth_bytes": 4194304,
+    "private_growth_bytes": 4194304
   }
 }
