@@ -593,6 +593,7 @@ class ContextCoordinator {
   void SetBackendAccess(const engine::BackendAccess& access);
   SubmitStatus SubmitBackendWork(engine::BackendWork work, WorkId* id);
   void RevokeBackendAccess();
+  bool backend_access_current() const { return backend_access_.allowed(); }
   // The current menu copy. The version increments on every engine observation.
   CandidateSnapshot candidate_snapshot() const { return candidate_snapshot_; }
   bool candidate_menu_open() const { return candidate_snapshot_.valid; }
@@ -845,9 +846,9 @@ class ContextCoordinator {
   // True while the kPermissionPending phase belongs to RefreshPermission rather than a
   // work item. The pending_permission_ slot is empty in that case.
   bool permission_refresh_ = false;
-  // One proactive resolution per binding. A source that cannot produce a usable verdict
-  // must not be re-queried on every pump; the next binding tries again.
-  bool permission_refresh_attempted_ = false;
+  // Unknown remains fail-closed but can resolve after a transient metadata/read failure.
+  // Pace proactive retries; never perform a read on every message-pump iteration.
+  ULONGLONG next_permission_refresh_ms_ = 0;
   // The plan of the edit currently pending (EditPlan's constructors are private to its
   // factory, so the slot is an optional rather than a pre-built value).
   std::optional<edit::EditPlan> pending_plan_;

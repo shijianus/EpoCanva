@@ -240,11 +240,12 @@ struct ContextObserver::State {
   LONG published_caret_utf16 = 0;
   bool need_bind = false;
   bool selection_read_active = false;
-  // A transiently unavailable WinUI selection is retried on paced wakes, but only for a
-  // bounded number of attempts per binding. An endless retry would keep the STA awake with
-  // no target and no user-visible progress.
+  // Retry transient failures promptly, then at most four times per second. Exhausting
+  // the fast budget is not a terminal state: a busy host need not send another focus
+  // notification when its selection becomes readable again.
   static constexpr int kMaxSelectionRetryAttempts = 20;
   int selection_retry_attempts = 0;
+  ULONGLONG next_selection_retry_ms = 0;
   // Set when a Push/Pop notification may have arrived before the stack reflected it. Pump
   // re-reads GetTop once the notification has returned.
   bool top_recheck = false;
@@ -276,6 +277,7 @@ struct ContextObserver::State {
     context_id = 0;
     generation = 0;
     selection_retry_attempts = 0;
+    next_selection_retry_ms = 0;
     if (retired != nullptr) {
       ++counters.context_releases;
       retired->Release();
@@ -416,12 +418,9 @@ struct ContextObserver::State {
       result.query_hr = closed ? S_OK : E_INVALIDARG;
       return RecordRevalidation(result);
     }
-    if (!HasPublishedGeneration(expected_context_id, expected_generation) ||
-        !SameCanonicalContext(top_context, expected)) {
-      result.status = TargetRevalidationStatus::kGenerationMismatch;
-      return RecordRevalidation(result);
-    }
-
+    // Capture real focus even when a notification already revoked the publication.
+    // The same moved document must report ContextMismatch regardless of notification
+    // ordering. The publication-generation check below still prevents revoked writes.
     ReadThreadFocusFacts();
     TargetEvidence evidence;
     evidence.policy = policy;
@@ -500,7 +499,6 @@ struct ContextObserver::State {
   // --- target publication ----------------------------------------------------------------
   void DropPublished(ContextDropReason reason) {
     TraceStage("observer_drop", static_cast<long long>(reason));
-    selection_retry_attempts = 0;
     if (!target_published) {
       counters.last_refusal_reason = reason;
       return;
@@ -616,6 +614,7 @@ struct ContextObserver::State {
 
   void PublishTarget(LONG caret_utf16) {
     selection_retry_attempts = 0;
+    next_selection_retry_ms = 0;
     if (sink == nullptr || top_context == nullptr) {
       // No listener to publish to; nothing is bound. SetSink() does not replay the target.
       need_bind = false;
@@ -949,14 +948,26 @@ struct ContextObserver::State {
       return;
     }
     focus->Release();
+    // GetFocus may already name the document before GetTop is populated. A later
+    // pump must adopt that top even if no second document-focus notification arrives.
+    if (top_context == nullptr) {
+      SetBindEvidenceIfNone(TargetBindingEvidence::kRevalidation);
+      AdoptCurrentContext(ContextDropReason::kTopContextChanged);
+    }
   }
 
   bool ConsumeSelectionRetry() {
     if (selection_retry_attempts >= kMaxSelectionRetryAttempts) {
-      ++counters.selection_retry_budget_exhausted;
-      return false;
+      if (selection_retry_attempts == kMaxSelectionRetryAttempts) {
+        ++counters.selection_retry_budget_exhausted;
+        ++selection_retry_attempts;
+      }
+      next_selection_retry_ms = ::GetTickCount64() + 250;
+      // A previously published capability must not survive an unreadable selection.
+      DropPublished(ContextDropReason::kSelectionUnavailable);
+    } else {
+      ++selection_retry_attempts;
     }
-    ++selection_retry_attempts;
     ++counters.selection_retries;
     return true;
   }
@@ -990,6 +1001,9 @@ struct ContextObserver::State {
       AdoptCurrentContext(ContextDropReason::kTopContextChanged);
     }
     if (!need_bind || top_context == nullptr) {
+      return;
+    }
+    if (!selection_read_active && ::GetTickCount64() < next_selection_retry_ms) {
       return;
     }
     if (selection_read_active) {

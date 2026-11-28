@@ -1006,10 +1006,9 @@ void ProductTextController::PumpNow() {
       return;
     }
   }
-  if (!coordinator_->bound() && observer_ && observer_->has_current_context()) {
-    // A read failure or a refused bind can leave the observer with no rebind owed while
-    // the coordinator has no binding. Retry on the paced wake until a binding exists; the
-    // observer still performs the real selection read and live target checks each time.
+  if (!coordinator_->bound() && observer_ && observer_->Snapshot().has_published_target) {
+    // Retry a refused valid publication. Selection recovery belongs to the observer;
+    // repeatedly overriding its terminal unsupported-shape refusal would busy-loop.
     rebind_soon_ = true;
   }
   if (rebind_soon_) {
@@ -1033,6 +1032,14 @@ void ProductTextController::PumpNow() {
       !suggestion_in_flight_ && suggestion_queue_.empty() && !replacement_pending_) {
     coordinator_->RefreshPermission();
   }
+  if (coordinator_->bound() && coordinator_->unified_backend() &&
+      coordinator_->permission() == edit::InputPermission::kAllowed &&
+      !coordinator_->backend_access_current()) {
+    // Unknown/Denied revoked the old worker capability permanently. Once a fresh real
+    // query allows input, bind a NEW generation/client; never reactivate old queued work.
+    observer_->RequestRebind();
+    observer_->Pump();
+  }
   ResolveSuggestionWork();
   ResolveReplacement();
   if (coordinator_->unified_backend()) PumpUnifiedHostContext();
@@ -1045,7 +1052,7 @@ void ProductTextController::UpdatePacing() {
   if (started_ && !stopping_ && engine_ && coordinator_ && observer_ && clients_) {
     const coordinator::CoordinatorSnapshot coordinator = coordinator_->Snapshot();
     const ctx::ContextObserverSnapshot observer = observer_->Snapshot();
-    if (!coordinator.bound) {
+    if (!coordinator.bound || coordinator.permission == edit::InputPermission::kUnknown) {
       // Keep the paced wake alive while a rebind is owed; otherwise a failed selection read
       // would leave the controller idle with no binding and no future retry.
       pace = true;

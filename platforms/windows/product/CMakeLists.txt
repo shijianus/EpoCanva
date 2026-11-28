@@ -814,6 +814,21 @@ set_tests_properties(product.integration.sink_multilingual_prediction
              LABELS "windows;product;sink;prediction;context;abbreviation;i18n;keyboard;no-registration")
 
 add_test(
+  NAME product.integration.sink_binding_stress
+  COMMAND ${CMAKE_COMMAND}
+    -DEXE=$<TARGET_FILE:epocanva_product_sink_tests>
+    -DCASE=product-sink-binding-stress
+    -DEXPECTED_EXIT=0
+    "-DMARKER=RESULT PASS"
+    -DMARKER_POLICY=require
+    "-DPASS_ARGS=--product-dll;$<TARGET_FILE:epocanva_tsf_direct_sink_test>;--rime-dll;${EPOCANVA_RIME_DLL};--data-dir;${CMAKE_CURRENT_LIST_DIR}/../../../data/product;--lexicon;${EPOCANVA_PRODUCT_LEXICON};--run-root;${_product_run}/sink-binding-stress;--mode;binding-stress"
+    -DTIMEOUT_SECONDS=1800
+    -P ${_product_assert})
+set_tests_properties(product.integration.sink_binding_stress
+  PROPERTIES TIMEOUT 1860
+             LABELS "windows;product;sink;binding;stress;no-registration")
+
+add_test(
   NAME product.integration.sink_replacement_faults
   COMMAND ${CMAKE_COMMAND}
     -DEXE=$<TARGET_FILE:epocanva_product_sink_tests>

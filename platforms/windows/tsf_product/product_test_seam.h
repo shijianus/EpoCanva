@@ -178,6 +178,8 @@ struct EpoCanvaTestCounters {
   unsigned long long waker_window_messages;
   int waker_started;
   int pacing;
+  int observer_selection_status;
+  int coordinator_closed;
 };
 
 __declspec(dllexport) int EpoCanvaTestQueryCounters(EpoCanvaTestCounters* out);

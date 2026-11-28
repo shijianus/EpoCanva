@@ -222,6 +222,40 @@ int RunRegistryIdentity() {
 // --- 2. the current top context's real binding -------------------------------------------
 
 int RunInitialBinding() {
+  {
+    CaseEnv delayed;
+    TestDocumentOptions options{L"delayed", 2, 2};
+    options.refuse_selection_reads = true;
+    if (!CreateHostAndDocument(&delayed, options, "binding-recovery")) return Finish();
+    Check(SUCCEEDED(delayed.host->thread_manager_for_test()->SetFocus(nullptr)),
+          "binding-recovery: initially no focused document", "");
+    delayed.registry = std::make_unique<ContextRegistry>(8);
+    delayed.observer = std::make_unique<ContextObserver>(
+        *delayed.registry, delayed.host->client_id(), ThreadFocusPolicy::kStrictTsf);
+    Check(delayed.observer->Subscribe(delayed.host->thread_manager_for_test(),
+                                     &delayed.sink, &delayed.error),
+          "binding-recovery: subscribe before focus", delayed.error);
+    delayed.observer->Pump();
+    Check(!delayed.sink.has_target(), "binding-recovery: no invented target", "");
+    FocusCallResult focus;
+    Check(SetThreadFocus(*delayed.host, delayed.doc_a, &focus, &delayed.error),
+          "binding-recovery: real focus arrives later", delayed.error);
+    for (int attempt = 0; attempt < 24; ++attempt) delayed.observer->Pump();
+    const auto waiting = delayed.observer->Snapshot();
+    Check(waiting.selection_retry_budget_exhausted == 1 && waiting.awaiting_bind &&
+              !waiting.has_published_target,
+          "binding-recovery: exhausted fast budget retains recovery", DescribeObserverSnapshot(waiting));
+    for (int attempt = 0; attempt < 100; ++attempt) delayed.observer->Pump();
+    Check(delayed.observer->Snapshot().selection_reads_begun == waiting.selection_reads_begun,
+          "binding-recovery: retry backoff prevents a busy loop", "");
+    // Changing this host flag emits NO focus or selection notification.
+    delayed.doc_a->SetRefuseSelectionReads(false);
+    PumpMessagesFor(*delayed.host, 260);
+    const auto recovered = PumpUntilSettled(*delayed.observer, *delayed.host, 3000);
+    Check(recovered.settled && recovered.final_state.has_published_target &&
+              delayed.sink.last_target().caret_utf16 == 2,
+          "binding-recovery: recovers without another notification", DescribeObserverSnapshot(recovered.final_state));
+  }
   CaseEnv env;
   if (!CreateHostAndDocument(&env, TestDocumentOptions{L"abcdef", 2, 2}, "initial")) {
     return Finish();

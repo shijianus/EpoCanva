@@ -598,7 +598,7 @@ BindStatus ContextCoordinator::BindImpl(ITfContext* context,
   // a verdict resolved from the real context metadata.
   CachePermission(context::PermissionState::kUnknown);
   permission_refresh_ = false;
-  permission_refresh_attempted_ = false;
+  next_permission_refresh_ms_ = 0;
   view_ = LocalDocumentView{};
   view_.caret_utf16 = initial_caret_utf16;
   return BindStatus::kOk;
@@ -1186,7 +1186,7 @@ bool ContextCoordinator::StartPermissionQuery() {
 
 bool ContextCoordinator::RefreshPermission() {
   if (closed_ || phase_ != WorkPhase::kIdle || !bound_ || RetirementPausesInput() ||
-      permission_refresh_attempted_) {
+      ::GetTickCount64() < next_permission_refresh_ms_) {
     return false;
   }
   SubmitStatus blocked = SubmitStatus::kAccepted;
@@ -1196,7 +1196,7 @@ bool ContextCoordinator::RefreshPermission() {
   if (!StartPermissionQuery()) {
     return false;
   }
-  permission_refresh_attempted_ = true;
+  next_permission_refresh_ms_ = ::GetTickCount64() + 250;
   if (permission_source_.Status() == context::PermissionQueryStatus::kPending) {
     permission_refresh_ = true;
     pending_permission_ = PendingPermissionWork{};

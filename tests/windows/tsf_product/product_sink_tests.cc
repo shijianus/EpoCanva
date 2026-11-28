@@ -591,6 +591,8 @@ struct SeamCounters {
   unsigned long long waker_window_messages;
   int waker_started;
   int pacing;
+  int observer_selection_status;
+  int coordinator_closed;
 };
 
 using SeamQueryFn = int (*)(SeamCounters*);
@@ -1294,6 +1296,32 @@ bool ReadyToType(TestHost& host, ITfKeyEventSink* sink, ITfContext* context,
       std::cout << "  [readiness-timeout] elapsed_ms=" << timeout_ms
                 << " have_counters=" << (timeout_counters_ok ? 1 : 0)
                 << " last_probe_eaten=" << (probe ? 1 : 0) << std::endl;
+      std::cout << "  [binding-state] context=" << timeout_counters.observer_has_context
+                << " published=" << timeout_counters.observer_published
+                << " awaiting=" << timeout_counters.observer_awaiting_bind
+                << " drop=" << timeout_counters.observer_last_drop
+                << " reads=" << timeout_counters.observer_selection_reads
+                << " refusals=" << timeout_counters.observer_selection_refusals
+                << " pending=" << timeout_counters.observer_selection_pending
+                << " bind_status=" << timeout_counters.last_bind_status
+                << " target_status=" << timeout_counters.last_target_revalidation
+                << " bind_refused=" << timeout_counters.binds_refused
+                << " selection_status=" << timeout_counters.observer_selection_status
+                << " coordinator_closed=" << timeout_counters.coordinator_closed << std::endl;
+      ITfDocumentMgr* focused = nullptr;
+      ITfDocumentMgr* expected = nullptr;
+      const auto focus_hr = host.thread_manager_for_test()->GetFocus(&focused);
+      context->GetDocumentMgr(&expected);
+      IUnknown* actual_id = nullptr;
+      IUnknown* expected_id = nullptr;
+      if (focused) focused->QueryInterface(IID_IUnknown, reinterpret_cast<void**>(&actual_id));
+      if (expected) expected->QueryInterface(IID_IUnknown, reinterpret_cast<void**>(&expected_id));
+      std::cout << "  [host-focus] query_hr=" << focus_hr
+                << " expected_document=" << (actual_id && actual_id == expected_id) << std::endl;
+      if (actual_id) actual_id->Release();
+      if (expected_id) expected_id->Release();
+      if (focused) focused->Release();
+      if (expected) expected->Release();
       PrintSeamCounters(timeout_counters, "readiness-timeout");
       return false;
     }
@@ -1434,6 +1462,9 @@ struct Case {
   LoadedProduct product;
   ProductSeam seam;
   std::string error;
+  HWND focus_window = nullptr;
+  ITfDocumentMgr* previous_association = nullptr;
+  bool focus_associated = false;
 };
 
 bool BeginCase(Case* test_case, const std::filesystem::path& stage,
@@ -1456,6 +1487,14 @@ bool BeginCase(Case* test_case, const std::filesystem::path& stage,
     return false;
   }
   epocanva::tsf::context::test::FocusCallResult focus;
+  test_case->focus_window = epocanva::tsf::context::test::TestThreadFocusWindow();
+  const auto associate_hr = test_case->host->thread_manager_for_test()->AssociateFocus(
+      test_case->focus_window, test_case->doc->document_manager_for_test(),
+      &test_case->previous_association);
+  if (FAILED(associate_hr)) return false;
+  test_case->focus_associated = true;
+  // WM_SETFOCUS can be processed after asynchronous engine startup. Associate the real
+  // window with this document so TSF does not switch to its implicit empty document.
   if (!SetThreadFocus(*test_case->host, test_case->doc, &focus, &test_case->error)) {
     std::cout << "  tsf focus: " << test_case->error << "\n";
     return false;
@@ -1477,6 +1516,16 @@ bool BeginCase(Case* test_case, const std::filesystem::path& stage,
 
 void EndCase(Case* test_case) {
   if (test_case->host != nullptr) {
+    if (test_case->focus_associated) {
+      ITfDocumentMgr* replaced = nullptr;
+      const auto hr = test_case->host->thread_manager_for_test()->AssociateFocus(
+          test_case->focus_window, test_case->previous_association, &replaced);
+      LocalCheck(SUCCEEDED(hr), "host focus association restored");
+      if (replaced) replaced->Release();
+      if (test_case->previous_association) test_case->previous_association->Release();
+      test_case->previous_association = nullptr;
+      test_case->focus_associated = false;
+    }
     CrashPhase("end-case: deactivating and releasing the product interfaces");
     ReleaseProduct(&test_case->product, true);
     // TSF-owned objects implemented by the DLL (queued edit sessions, composition sinks,
@@ -2667,7 +2716,8 @@ bool RunNextWordWordOnlyCase(const std::filesystem::path& stage,
 // expands through the same explicit-selection path. It also drives the non-English profiles
 // through the real TSF controller, not only through the backend API.
 bool RunPredictionAndLanguageCases(const std::filesystem::path& stage,
-                                   const std::filesystem::path& user_root) {
+                                   const std::filesystem::path& user_root,
+                                   int binding_cycles = 0) {
   struct PredictionCase {
     const char* name;
     int profile_id;
@@ -2725,7 +2775,9 @@ bool RunPredictionAndLanguageCases(const std::filesystem::path& stage,
       {"en dvorak", 12, L"hell", L"hello", L"hello", 4, false, false, false, 1},
       {"en azerty", 13, L"hell", L"hello", L"hello", 4, false, false, false, 1},
   };
-  for (const auto& test : cases) {
+  for (int cycle = 0; cycle < (binding_cycles ? binding_cycles : static_cast<int>(std::size(cases))); ++cycle) {
+    const auto& test = cases[binding_cycles ? (cycle % 2 == 0 ? 0 : 3) : cycle];
+    const int failures_before = g_failures;
     const std::string label = std::string("prediction: ") + test.name;
     epocanva::product::ProductSettings settings;
     settings.profile_id = test.profile_id;
@@ -2735,10 +2787,16 @@ bool RunPredictionAndLanguageCases(const std::filesystem::path& stage,
     settings.morphology_enabled = false;
     settings.abbreviation_enabled = test.abbreviation;
     std::wstring why;
-    LocalCheck(PrepareUserRoot(user_root, settings, &why),
+    LocalCheck(binding_cycles && cycle > 0 ? WriteSettingsOnly(user_root, settings, &why)
+                                         : PrepareUserRoot(user_root, settings, &why),
                label + ": settings and marker written");
     Case test_case;
     TestDocumentOptions options;
+    if (binding_cycles) {
+      options.async_locks = cycle % 3 == 0;
+      options.refuse_selection_reads = cycle % 5 == 0;
+      if (cycle % 5 == 1) options.scope_answer = epocanva::tsf::edit::test::TestScopeAnswer::kFail;
+    }
     if (test.initial_text != nullptr) {
       options.initial_text_utf16 = test.initial_text;
       options.initial_selection_start_utf16 = options.initial_selection_end_utf16 =
@@ -2759,9 +2817,26 @@ bool RunPredictionAndLanguageCases(const std::filesystem::path& stage,
                      test_case.doc->context()};
     std::string error;
     SeamCounters counters;
+    if (binding_cycles) {
+      const auto deadline = ::GetTickCount64() + kEngineReadinessBudgetMs;
+      do {
+        PumpSlice(*test_case.host, 10);
+        seam.query(&counters);
+      } while (!counters.engine_ready && ::GetTickCount64() < deadline);
+      if (cycle % 5 <= 1) {
+        // Real store reads/metadata stay unavailable beyond the fast retry interval.
+        for (int tick = 0; tick < 60; ++tick) PumpSlice(*test_case.host, 10);
+        test_case.doc->SetRefuseSelectionReads(false);
+        test_case.doc->SetScopeAnswer(epocanva::tsf::edit::test::TestScopeAnswer::kScopes, {IS_DEFAULT});
+      }
+    }
     LocalCheck(ReadyToType(*test_case.host, test_case.product.sink,
-                           test_case.doc->context(), kEngineReadinessBudgetMs, &counters),
+                           test_case.doc->context(), binding_cycles ? 8000 : kEngineReadinessBudgetMs, &counters),
                label + ": engine path ready");
+    if (binding_cycles && g_failures != failures_before) {
+      EndCase(&test_case);
+      return false;
+    }
     if (test.initial_text != nullptr) {
       LocalCheck(test_case.doc->text_utf16() == test.initial_text,
                  label + ": the host already holds the native-script token");
@@ -2838,7 +2913,14 @@ bool RunPredictionAndLanguageCases(const std::filesystem::path& stage,
       }
     }
     EndCase(&test_case);
+    if (binding_cycles) {
+      std::cout << "BINDING_CYCLE|cycle=" << cycle + 1 << "|profile=" << test.profile_id
+                << "|bound=" << counters.coordinator_bound << "|permission=" << counters.permission
+                << "|failures=" << g_failures - failures_before << std::endl;
+      if (g_failures != failures_before) return false;
+    }
   }
+  if (binding_cycles) return g_failures == 0;
   RunContextualAbbreviationCase(stage, user_root);
   RunNextWordWordOnlyCase(stage, user_root);
   return g_failures == 0;
@@ -5088,12 +5170,12 @@ int main(int argc, char** argv) {
     LocalCheck(PrepareUserRoot(user_root, settings, &why),
                "strict: settings and marker written");
     RunStrictUnregisteredCase(stage, user_root);
-  } else if (mode == "multilingual-prediction") {
+  } else if (mode == "multilingual-prediction" || mode == "binding-stress") {
     std::wstring why;
     LocalCheck(StageProduct(stage, product_dll, rime_dll, data_dir, lexicon, true,
                             &why),
                "prediction: product staged");
-    RunPredictionAndLanguageCases(stage, user_root);
+    RunPredictionAndLanguageCases(stage, user_root, mode == "binding-stress" ? 50 : 0);
   } else if (mode == "candidate") {
     std::wstring why;
     LocalCheck(StageProduct(stage, product_dll, rime_dll, data_dir, lexicon, true,

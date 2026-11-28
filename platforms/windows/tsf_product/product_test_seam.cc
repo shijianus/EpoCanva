@@ -122,6 +122,8 @@ extern "C" int EpoCanvaTestQueryCounters(EpoCanvaTestCounters* out) {
   out->waker_window_messages = diagnostics.waker_window_messages;
   out->waker_started = diagnostics.waker_started ? 1 : 0;
   out->pacing = diagnostics.pacing ? 1 : 0;
+  out->observer_selection_status = diagnostics.observer.selection_reader.last_status;
+  out->coordinator_closed = diagnostics.coordinator.closed ? 1 : 0;
   out->page_no = candidates.page_no;
   out->page_size = candidates.page_size;
   out->is_last_page = candidates.is_last_page ? 1 : 0;

@@ -10,7 +10,7 @@
                     },
                     {
                         "path":  "platforms/windows/product/CMakeLists.txt",
-                        "sha256":  "92ef42cbe77c4c3a2c868053402ffcd35e93fdd985fd584372780765feefb842"
+                        "sha256":  "10c8956b1041c9f4212a0ca242f5f8455618f9d8c2fc4add76e5415b386506b6"
                     },
                     {
                         "path":  "tests/candidate_evaluation/CMakeLists.txt",
@@ -86,6 +86,35 @@
                     }
                 ],
     "tests":  [
+{
+    "name": "product.integration.sink_binding_stress",
+    "command": [
+        "{TOOL:cmake.exe}",
+        "-DEXE={BUILD}/product/bin/epocanva_product_sink_tests.exe",
+        "-DCASE=product-sink-binding-stress",
+        "-DEXPECTED_EXIT=0",
+        "-DMARKER=RESULT PASS",
+        "-DMARKER_POLICY=require",
+        "-DPASS_ARGS=--product-dll;{BUILD}/product/bin/epocanva_tsf_direct_sink_test.dll;--rime-dll;{REPO}/build/librime-english/rime/install/lib/rime.dll;--data-dir;{REPO}/data/product;--lexicon;{REPO}/build/product-data/epocanva_en_alpha.tsv;--run-root;{BUILD}/product/run/sink-binding-stress;--mode;binding-stress",
+        "-DTIMEOUT_SECONDS=1800",
+        "-P",
+        "{REPO}/tests/english_completion/assert_exit.cmake"
+    ],
+    "properties": {
+        "LABELS": [
+            "binding",
+            "no-registration",
+            "product",
+            "sink",
+            "stress",
+            "windows"
+        ],
+        "TIMEOUT": 1860.0,
+        "WORKING_DIRECTORY": "{BUILD}/product"
+    },
+    "defined_in": "platforms/windows/product/CMakeLists.txt",
+    "line": 816
+},
                   {
                       "name":  "candidate_evaluation.contract",
                       "command":  [
