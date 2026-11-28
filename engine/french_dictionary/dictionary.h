@@ -50,7 +50,12 @@ struct SpellResult {
   bool compound = false;
   std::string root_utf8;
 };
+// Numeric timing only; never records query/result text. All durations are nanoseconds.
+struct QueryTiming {
+  double validation_ns = 0, mutex_wait_ns = 0, spell_ns = 0, native_ns = 0, copy_ns = 0;
+};
 struct ListResult {
+  QueryTiming timing;
   Status status = Status::kUnavailable;
   bool input_correct = false;
   bool truncated = false;  // our output cap, NOT Hunspell search completeness

@@ -24,7 +24,7 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/test_config.h" CONTENT
 "#ifndef EPOCANVA_FRENCH_TEST_CONFIG_H_\n#define EPOCANVA_FRENCH_TEST_CONFIG_H_\nnamespace test_config {\nconstexpr char kAffPath[] = u8R\"(${_test_aff_path})\";\nconstexpr char kDicPath[] = u8R\"(${_test_dic_path})\";\nconstexpr char kAffHash[] = \"${_test_aff_hash}\";\nconstexpr char kDicHash[] = \"${_test_dic_hash}\";\nconstexpr char kRevision[] = \"${_test_revision}\";\nconstexpr char kScratchPath[] = u8R\"(${CMAKE_CURRENT_BINARY_DIR}/scratch)\";\n}\n#endif\n")
 add_executable(epocanva_french_dictionary_tests main.cc)
 target_include_directories(epocanva_french_dictionary_tests PRIVATE
-  "${CMAKE_CURRENT_BINARY_DIR}" "${EPOCANVA_HUNSPELL_ROOT}/src/hunspell")
+  "${CMAKE_CURRENT_BINARY_DIR}" "$<TARGET_PROPERTY:epocanva_hunspell,INCLUDE_DIRECTORIES>")
 target_compile_definitions(epocanva_french_dictionary_tests PRIVATE HUNSPELL_STATIC
   NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 target_compile_options(epocanva_french_dictionary_tests PRIVATE /utf-8 /permissive-

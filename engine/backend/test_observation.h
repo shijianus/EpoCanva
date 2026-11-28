@@ -12,6 +12,12 @@
 #include "engine/candidates/candidate_contract.h"
 
 namespace epocanva::backend::testing {
+struct QueryTimings {
+  double lexical_ns = 0, french_validation_ns = 0, french_mutex_wait_ns = 0;
+  double french_spell_ns = 0, french_native_ns = 0, french_copy_ns = 0;
+  bool french_cache_hit = false;
+};
+QueryTimings LastQueryTimings() noexcept;
 struct CandidateObservation {
   candidates::Record contract;
   // Count of producer emissions before this row, prior to sorting/truncation.

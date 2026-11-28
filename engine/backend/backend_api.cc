@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <limits>
@@ -39,6 +40,9 @@
 #endif
 
 namespace {
+#ifdef EPOCANVA_BACKEND_TEST_OBSERVATION
+thread_local epocanva::backend::testing::QueryTimings g_query_timings;
+#endif
 namespace pred = epocanva::prediction;
 namespace lex = epocanva::lexical;
 namespace flow = epocanva::backend_session;
@@ -194,9 +198,19 @@ struct Session {
   std::optional<FrenchCorrections> french_corrections;
 
   const std::vector<std::string>* FrenchSuggestions(std::uint32_t record_cap) {
+#ifdef EPOCANVA_BACKEND_TEST_OBSERVATION
+    g_query_timings.french_cache_hit = french_corrections && french_corrections->record_cap == record_cap;
+#endif
     if (!french_corrections || french_corrections->record_cap != record_cap) {
       french_corrections.reset();
       auto result = resource->french->Suggest(preedit, record_cap);
+#ifdef EPOCANVA_BACKEND_TEST_OBSERVATION
+      g_query_timings.french_validation_ns = result.timing.validation_ns;
+      g_query_timings.french_mutex_wait_ns = result.timing.mutex_wait_ns;
+      g_query_timings.french_spell_ns = result.timing.spell_ns;
+      g_query_timings.french_native_ns = result.timing.native_ns;
+      g_query_timings.french_copy_ns = result.timing.copy_ns;
+#endif
       if (result.status != epocanva::french_dictionary::Status::kOk) return nullptr;
       french_corrections.emplace(FrenchCorrections{record_cap, std::move(result.values_utf8)});
     }
@@ -827,6 +841,9 @@ extern "C" epocanva_status EPOCANVA_ENGINE_CALL epocanva_backend_cancel(
 
 extern "C" epocanva_status EPOCANVA_ENGINE_CALL epocanva_backend_query_candidates(
     epocanva_backend_session_handle handle, const epocanva_backend_query* query) noexcept {
+#ifdef EPOCANVA_BACKEND_TEST_OBSERVATION
+  g_query_timings = {};
+#endif
   return Guard([&]() -> epocanva_status {
     auto status = Structure(query); if (status != EPOCANVA_OK) return status;
     if (!query->max_candidates || query->max_candidates > 64 ||
@@ -982,7 +999,14 @@ extern "C" epocanva_status EPOCANVA_ENGINE_CALL epocanva_backend_query_candidate
         lex::QueryOptions options; options.max_candidates = 64;
         options.keyboard_layout = static_cast<epocanva::keyboard::Layout>(session.profile.keyboard_layout);
         if (session.profile.abbreviations) options.enable_abbreviation = false;
+#ifdef EPOCANVA_BACKEND_TEST_OBSERVATION
+        const auto lexical_begin = std::chrono::steady_clock::now();
+#endif
         auto lexical = session.resource->lexical->Suggest(Language(session.language), session.preedit, options, ranking);
+#ifdef EPOCANVA_BACKEND_TEST_OBSERVATION
+        g_query_timings.lexical_ns = std::chrono::duration<double, std::nano>(
+            std::chrono::steady_clock::now() - lexical_begin).count();
+#endif
         if (lexical.status == lex::QueryStatus::kDictionaryUnavailable) return EPOCANVA_BACKEND_UNAVAILABLE;
         complete = !(lexical.prefix_budget_exhausted || lexical.accent_budget_exhausted || lexical.morphology_budget_exhausted ||
                      lexical.spelling_budget_exhausted || lexical.segmentation_budget_exhausted);
@@ -1292,6 +1316,7 @@ extern "C" epocanva_status EPOCANVA_ENGINE_CALL epocanva_backend_ack_commit(
 }
 #ifdef EPOCANVA_BACKEND_TEST_OBSERVATION
 namespace epocanva::backend::testing {
+QueryTimings LastQueryTimings() noexcept { return g_query_timings; }
 epocanva_status ReadCandidateObservation(
     epocanva_backend_session_handle handle,
     const epocanva_backend_request* request, std::uint64_t snapshot_token,

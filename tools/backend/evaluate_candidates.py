@@ -707,6 +707,44 @@ def grouped_bootstrap(cases: list[dict[str, Any]], values_by_id: dict[str, dict[
             for metric, values in samples.items()}
 
 
+def query_latency_summary(cases: list[dict[str, Any]], runs: list) -> dict[str, Any]:
+    """First query per distinct profile/prefix per process, plus observed cache hits.
+
+    Missing fields in historical evidence stay unmeasured; repeated calls are not
+    assumed to hit a cache. Dictionary loading is reported separately.
+    """
+    cold: list[float] = []
+    hits: list[float] = []
+    phases: dict[str, list[float]] = {}
+    for _, records in runs:
+        seen: set[tuple[int, str]] = set()
+        for case in cases:
+            record = records.get(case["id"], {})
+            if record.get("status") != "ok":
+                continue
+            key = (case["profile_id"], case["raw_input"])
+            value = record.get("cold_unique_prefix_latency_ns")
+            if key not in seen and type(value) is int and value >= 0:
+                seen.add(key)
+                cold.append(value / 1e6)
+                for name, duration in record.get("cold_phases_ms", {}).items():
+                    if type(duration) in (int, float) and math.isfinite(duration) and duration >= 0:
+                        phases.setdefault(name, []).append(duration)
+            hits.extend(repeat["latency_ns"] / 1e6 for repeat in record.get("repeats", [])
+                        if repeat.get("cache_hit") is True)
+    result: dict[str, Any] = {}
+    for name, values in (("cold_unique_prefix", cold), ("warm_cache_hit", hits)):
+        result[f"{name}_queries"] = len(values)
+        for quantile in (50, 95, 99):
+            result[f"{name}_p{quantile}_ms"] = (percentile(values, quantile / 100)
+                                                if values else None)
+    result["cold_phases_ms"] = {name: {"p50": percentile(values, .5),
+                                      "p95": percentile(values, .95),
+                                      "p99": percentile(values, .99)}
+                                for name, values in phases.items()}
+    return result
+
+
 def aggregate(cases: list[dict[str, Any]], values_by_id: dict[str, dict[str, Any]],
               *, seed: int, replicates: int) -> dict[str, Any]:
     """Aggregate only the cases that actually produced a measured menu."""
@@ -1245,12 +1283,13 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
             "deterministic_case_rate": (sum(fresh_process_rates) / len(fresh_process_rates)
                                          if fresh_process_rates else None),
             "latency_ms": {"cold": cold_latency,
+                           **query_latency_summary(verified_cases, runs),
                            "warm": {"p50": percentile(latencies_warm, 0.50) if latencies_warm else None,
                                     "p95": percentile(latencies_warm, 0.95) if latencies_warm else None,
                                     "p99": percentile(latencies_warm, 0.99) if latencies_warm else None,
                                     "queries": len(latencies_warm)},
                            "warmup_queries": args.warmup_queries,
-                           "cold_note": "first measured query after explicit warmup; original cold query latency is not inferred"},
+                           "cold_note": "legacy cold is first measured repeat; cold_unique_prefix is the actual first query before warmup, excluding resource load; warm_cache_hit requires an observed cache hit"},
             "resource_load_ms": runs[0][0].get("load_ms"),
             "peak_working_set_bytes": max(meta["peak_working_set_bytes"] for meta, _ in runs),
         }

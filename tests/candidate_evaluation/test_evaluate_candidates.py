@@ -492,6 +492,27 @@ def row(kind, text, ids=(), begin=0, end=3):
 
 
 class MetricVectorTests(unittest.TestCase):
+    def test_cold_unique_and_observed_cache_hit_are_separate(self):
+        cases = [{"id": "a", "profile_id": 3, "raw_input": "bon"},
+                 {"id": "duplicate", "profile_id": 3, "raw_input": "bon"},
+                 {"id": "b", "profile_id": 3, "raw_input": "bonjour"}]
+        records = {case["id"]: {"status": "ok", "cold_unique_prefix_latency_ns": cold,
+                   "repeats": [{"latency_ns": 1000000, "cache_hit": True},
+                               {"latency_ns": 90000000, "cache_hit": False}]}
+                   for case, cold in zip(cases, (10000000, 999000000, 30000000))}
+        result = ev.query_latency_summary(cases, [({}, records)])
+        self.assertEqual(result["cold_unique_prefix_queries"], 2)
+        self.assertEqual(result["cold_unique_prefix_p50_ms"], 10)  # nearest-rank policy
+        self.assertEqual(result["cold_unique_prefix_p95_ms"], 30)
+        self.assertEqual(result["warm_cache_hit_queries"], 3)
+        self.assertEqual(result["warm_cache_hit_p99_ms"], 1)
+
+    def test_historical_repeat_is_not_invented_as_cold_or_cache_hit(self):
+        result = ev.query_latency_summary([{"id": "a", "profile_id": 1, "raw_input": "hel"}],
+            [({}, {"a": {"status": "ok", "repeats": [{"latency_ns": 1000}]}})])
+        self.assertIsNone(result["cold_unique_prefix_p95_ms"])
+        self.assertIsNone(result["warm_cache_hit_p95_ms"])
+
     def test_raw_first_contract_vector(self):
         # Menu: raw "goo" at ordinal 0, then "good", "goodness".
         record = {"status": "ok", "repeats": [repeat([

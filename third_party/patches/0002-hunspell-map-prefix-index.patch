@@ -1,0 +1,361 @@
+--- a/src/hunspell/affixmgr.hxx
++++ b/src/hunspell/affixmgr.hxx
+@@ -200,6 +200,10 @@
+                                       // affix)
+ 
+  public:
++  // EpoCanva: immutable conservative index for MAP recursion. Returns false for
++  // unsupported continuation/compound grammars; callers then use the native search.
++  bool build_map_index(std::vector<std::string>& words,
++                       std::vector<std::pair<std::string, std::string>>& prefixes) const;
+   // Turns a condition around, so that a group keeps its meaning once the text
+   // it belongs to has been reversed.
+   static void reverse_condition(std::string&);
+--- a/src/hunspell/affixmgr.cxx
++++ b/src/hunspell/affixmgr.cxx
+@@ -5171,3 +5171,63 @@
+   }
+   return slst;
+ }
++
++// EpoCanva: enumerate a SUPERSET of every root / single-suffix form accepted by
++// checkword. Prefix transforms are applied at lookup time. Flags and conditions
++// are deliberately relaxed here; native checkword still decides acceptance.
++// No query text or prior results enter this dictionary-only index.
++bool AffixMgr::build_map_index(std::vector<std::string>& words,
++    std::vector<std::pair<std::string, std::string>>& prefixes) const {
++  words.clear(); prefixes.clear();
++  if (get_compound() || complexprefixes) return false;
++  std::vector<SfxEntry*> suffixes;
++  std::vector<FLAG> prefix_enabled_suffix_flags;
++  for (unsigned bucket = 0; bucket < SETSIZE; ++bucket) {
++    for (auto* p = pFlag[bucket]; p; p = p->getFlgNxt()) {
++      prefixes.emplace_back(p->appnd, p->strip);
++      if (p->getCont()) prefix_enabled_suffix_flags.insert(prefix_enabled_suffix_flags.end(),
++          p->getCont(), p->getCont() + p->getContLen());
++    }
++    for (auto* s = sFlag[bucket]; s; s = s->getFlgNxt()) suffixes.push_back(s);
++  }
++  // A second suffix can be licensed only by a continuation flag of the first.
++  // Refuse this optimisation if any such transition exists (including cycles).
++  for (auto* first : suffixes) for (auto* second : suffixes)
++    if (first->getCont() && TESTAFF(first->getCont(), second->getFlag(), first->getContLen()))
++      return false;
++  std::sort(prefix_enabled_suffix_flags.begin(), prefix_enabled_suffix_flags.end());
++  prefix_enabled_suffix_flags.erase(std::unique(prefix_enabled_suffix_flags.begin(),
++      prefix_enabled_suffix_flags.end()), prefix_enabled_suffix_flags.end());
++  std::size_t bytes_utf8 = 0;
++  for (const auto& dictionary : alldic) {
++    int column = -1;
++    hentry* entry = nullptr;
++    while ((entry = dictionary->walk_hashtable(column, entry)) != nullptr) {
++      const std::string root(HENTRY_WORD(entry));
++      words.push_back(root); bytes_utf8 += root.size();
++      std::vector<FLAG> flags = prefix_enabled_suffix_flags;
++      if (entry->astr) flags.insert(flags.end(), entry->astr, entry->astr + entry->alen);
++      std::sort(flags.begin(), flags.end());
++      flags.erase(std::unique(flags.begin(), flags.end()), flags.end());
++      for (FLAG flag : flags) {
++        for (auto* suffix = sFlag[flag & 0xff]; suffix; suffix = suffix->getFlgNxt()) {
++          if (suffix->getFlag() != flag || root.size() < suffix->strip.size() ||
++              root.compare(root.size() - suffix->strip.size(), suffix->strip.size(), suffix->strip) != 0)
++            continue;
++          std::string surface = root.substr(0, root.size() - suffix->strip.size()) + suffix->appnd;
++          bytes_utf8 += surface.size();
++          words.push_back(std::move(surface));
++        }
++      }
++      // Allocation ceiling, never a truncated index: fall back as a whole.
++      if (words.size() > 2000000 || bytes_utf8 > 64000000) {
++        words.clear(); prefixes.clear(); return false;
++      }
++    }
++  }
++  std::sort(words.begin(), words.end());
++  words.erase(std::unique(words.begin(), words.end()), words.end());
++  std::sort(prefixes.begin(), prefixes.end());
++  prefixes.erase(std::unique(prefixes.begin(), prefixes.end()), prefixes.end());
++  return true;
++}
+--- a/src/hunspell/suggestmgr.hxx
++++ b/src/hunspell/suggestmgr.hxx
+@@ -94,6 +94,10 @@
+ 
+ class SuggestMgr {
+  private:
++  bool map_index_ready = false;
++  std::vector<std::string> map_words;
++  std::vector<std::pair<std::string, std::string>> map_prefixes;
++  bool map_prefix_possible(const std::string& prefix_utf8) const;
+   std::string ckey;
+   size_t ckeyl;
+   std::vector<w_char> ckey_utf;
+@@ -115,6 +119,11 @@
+   std::chrono::steady_clock::time_point suggest_start;
+ 
+  public:
++  bool prepare_map_index() {
++    map_index_ready = pAMgr && pAMgr->build_map_index(map_words, map_prefixes);
++    return map_index_ready;
++  }
++  void invalidate_map_index() { map_index_ready = false; map_words.clear(); map_prefixes.clear(); }
+   SuggestMgr(const std::string& tryme, unsigned int maxn, AffixMgr* aptr);
+   SuggestMgr(const SuggestMgr&) = delete;
+   SuggestMgr& operator=(const SuggestMgr&) = delete;
+--- a/src/hunspell/suggestmgr.cxx
++++ b/src/hunspell/suggestmgr.cxx
+@@ -426,6 +426,7 @@
+   if (word.size() < 2 || !pAMgr)
+     return wlst.size();
+ 
++  if (cpdsuggest > 0 && !pAMgr->get_compound()) return wlst.size();
+   const std::vector<mapentry>& maptable = pAMgr->get_maptable();
+   if (maptable.empty())
+     return wlst.size();
+@@ -445,6 +446,8 @@
+                                int* timer,
+                                std::chrono::steady_clock::time_point* timelimit,
+                                int depth, int& info) {
++  if (map_index_ready && cpdsuggest == 0 && !map_prefix_possible(candidate))
++    return wlst.size();
+   if (word.size() == wn) {
+     if (candidate == word)
+       return wlst.size();
+@@ -2349,3 +2352,20 @@
+ int SuggestMgr::lcslen(const std::string& s, const std::string& s2) {
+   return lcslen(s.c_str(), s2.c_str());
+ }
++
++// EpoCanva: prefix pruning preserves native DFS order. It removes only branches
++// that cannot reach ANY root/suffix surface, even before native flag filtering.
++bool SuggestMgr::map_prefix_possible(const std::string& prefix_utf8) const {
++  const auto present = [&](const std::string& prefix) {
++    const auto it = std::lower_bound(map_words.begin(), map_words.end(), prefix);
++    return it != map_words.end() && it->compare(0, prefix.size(), prefix) == 0;
++  };
++  if (present(prefix_utf8)) return true;
++  for (const auto& affix : map_prefixes) {
++    if (prefix_utf8.size() < affix.first.size()) {
++      if (affix.first.compare(0, prefix_utf8.size(), prefix_utf8) == 0) return true;
++    } else if (prefix_utf8.compare(0, affix.first.size(), affix.first) == 0 &&
++               present(affix.second + prefix_utf8.substr(affix.first.size()))) return true;
++  }
++  return false;
++}
+--- a/src/hunspell/hunspell.hxx
++++ b/src/hunspell/hunspell.hxx
+@@ -252,6 +252,8 @@
+    * debugging. A null callback turns reporting off again. The userdata is
+    * handed back to the callback untouched.
+    */
++  // EpoCanva immutable dictionary acceleration. No input/result cache.
++  bool prepare_map_index();
+   void set_trace_callback(HunspellTraceCallback callback, void* userdata);
+ };
+ 
+--- a/src/hunspell/hunspell.cxx
++++ b/src/hunspell/hunspell.cxx
+@@ -136,6 +136,7 @@
+  const char* get_wordchars() const;
+  const char* get_version() const;
+  int input_conv(const char* word, char* dest, size_t destsize);
++ bool prepare_map_index() { return pSMgr && pSMgr->prepare_map_index(); }
+  void set_trace_callback(HunspellTraceCallback callback, void* userdata);
+ 
+ private:
+@@ -234,6 +235,7 @@
+ 
+ // load extra dictionaries
+ int HunspellImpl::add_dic(const char* dpath, const char* key) {
++  if (pSMgr) pSMgr->invalidate_map_index();
+   // the affix file is read again for this dictionary, so it needs its key
+   if (!key && !affixkey.empty())
+     key = affixkey.c_str();
+@@ -1649,6 +1651,7 @@
+ }
+ 
+ int HunspellImpl::add(const std::string& word) {
++  if (pSMgr) pSMgr->invalidate_map_index();
+   if (!m_HMgrs.empty()) {
+     std::string converted;
+     if (!entry_input_conv(word, converted))
+@@ -1659,6 +1662,7 @@
+ }
+ 
+ int HunspellImpl::add_with_flags(const std::string& word, const std::string& flags, const std::string& desc) {
++  if (pSMgr) pSMgr->invalidate_map_index();
+   if (!m_HMgrs.empty()) {
+     std::string converted;
+     if (!entry_input_conv(word, converted))
+@@ -1669,6 +1673,7 @@
+ }
+ 
+ int HunspellImpl::add_with_affix(const std::string& word, const std::string& example) {
++  if (pSMgr) pSMgr->invalidate_map_index();
+   if (!m_HMgrs.empty()) {
+     std::string converted, converted_example;
+     if (!entry_input_conv(word, converted) || !entry_input_conv(example, converted_example))
+@@ -1679,6 +1684,7 @@
+ }
+ 
+ int HunspellImpl::remove(const std::string& word) {
++  if (pSMgr) pSMgr->invalidate_map_index();
+   if (!m_HMgrs.empty()) {
+     std::string converted;
+     if (!entry_input_conv(word, converted))
+@@ -2605,3 +2611,6 @@
+ void Hunspell_free_list(Hunhandle* pHunspell, char*** list, int n) {
+   reinterpret_cast<HunspellImpl*>(pHunspell)->free_list(list, n);
+ }
++
++// EpoCanva: explicit dictionary-load preparation, before any user input.
++bool Hunspell::prepare_map_index() { return m_Impl->prepare_map_index(); }
+--- a/src/hunspell/suggestmgr.hxx
++++ b/src/hunspell/suggestmgr.hxx
+@@ -84,6 +84,9 @@
+ #define NGRAM_WEIGHTED (1 << 3)
+ 
+ #include <memory>
++#include <unordered_map>
++#include <array>
++#include <cstdint>
+ 
+ #include "atypes.hxx"
+ #include "affixmgr.hxx"
+@@ -94,6 +97,11 @@
+ 
+ class SuggestMgr {
+  private:
++  struct IndexedRoot { hentry* entry; std::vector<w_char> original; };
++  std::vector<IndexedRoot> ngram_roots;
++  std::array<std::unordered_map<std::uint64_t, std::vector<std::uint32_t>>, 3> ngram_postings;
++  void prepare_ngram_index(const std::vector<std::unique_ptr<HashMgr>>& dictionaries);
++  std::vector<int> indexed_ngram_scores(const std::vector<w_char>& word) const;
+   bool map_index_ready = false;
+   std::vector<std::string> map_words;
+   std::vector<std::pair<std::string, std::string>> map_prefixes;
+@@ -119,11 +127,15 @@
+   std::chrono::steady_clock::time_point suggest_start;
+ 
+  public:
+-  bool prepare_map_index() {
++  bool prepare_map_index(const std::vector<std::unique_ptr<HashMgr>>& dictionaries) {
++    prepare_ngram_index(dictionaries);
+     map_index_ready = pAMgr && pAMgr->build_map_index(map_words, map_prefixes);
+     return map_index_ready;
+   }
+-  void invalidate_map_index() { map_index_ready = false; map_words.clear(); map_prefixes.clear(); }
++  void invalidate_map_index() {
++    map_index_ready = false; map_words.clear(); map_prefixes.clear();
++    ngram_roots.clear(); for (auto& posting : ngram_postings) posting.clear();
++  }
+   SuggestMgr(const std::string& tryme, unsigned int maxn, AffixMgr* aptr);
+   SuggestMgr(const SuggestMgr&) = delete;
+   SuggestMgr& operator=(const SuggestMgr&) = delete;
+--- a/src/hunspell/suggestmgr.cxx
++++ b/src/hunspell/suggestmgr.cxx
+@@ -1278,8 +1278,12 @@
+   std::string f;
+   std::vector<w_char> w_f;
+ 
++  const bool indexed = utf8 && !ngram_roots.empty();
++  const auto indexed_scores = indexed ? indexed_ngram_scores(w_word) : std::vector<int>{};
++  std::size_t root_ordinal = 0;
+   for (const auto& i : rHMgr) {
+     while (nullptr != (hp = i->walk_hashtable(col, hp))) {
++      const std::size_t current_root = root_ordinal++;
+       // skip exceptions
+       if (
+            // skip it, if the word length different by 5 or
+@@ -1305,14 +1309,14 @@
+         continue;
+ 
+       if (utf8) {
+-        u8_u16(w_f, HENTRY_WORD(hp));
+-
+-        int leftcommon = leftcommonsubstring(w_word, w_f);
+-        if (low) {
+-          // lowering dictionary word
+-          mkallsmall_utf(w_f, langnum);
++        if (indexed) {
++          sc = indexed_scores[current_root] + leftcommonsubstring(w_word, ngram_roots[current_root].original);
++        } else {
++          u8_u16(w_f, HENTRY_WORD(hp));
++          const int leftcommon = leftcommonsubstring(w_word, w_f);
++          if (low) mkallsmall_utf(w_f, langnum);
++          sc = ngram(3, w_word, w_f, NGRAM_LONGER_WORSE) + leftcommon;
+         }
+-        sc = ngram(3, w_word, w_f, NGRAM_LONGER_WORSE) + leftcommon;
+       } else {
+         f.assign(HENTRY_WORD(hp));
+ 
+@@ -2369,3 +2373,58 @@
+   }
+   return false;
+ }
++
++// EpoCanva: dictionary-only postings for native Unicode ngram(3) membership.
++// Repeated query grams retain their multiplicity; each dictionary root occurs
++// once per distinct gram. Native early-stop and longer-word penalties are exact.
++void SuggestMgr::prepare_ngram_index(const std::vector<std::unique_ptr<HashMgr>>& dictionaries) {
++  ngram_roots.clear(); for (auto& posting : ngram_postings) posting.clear();
++  if (!utf8) return;
++  std::size_t posting_count = 0;
++  for (const auto& dictionary : dictionaries) {
++    int column = -1; hentry* entry = nullptr;
++    while ((entry = dictionary->walk_hashtable(column, entry)) != nullptr) {
++      std::vector<w_char> original;
++      if (u8_u16(original, HENTRY_WORD(entry)) < 0) {
++        ngram_roots.clear(); for (auto& posting : ngram_postings) posting.clear(); return;
++      }
++      const auto ordinal = static_cast<std::uint32_t>(ngram_roots.size());
++      ngram_roots.push_back({entry, original});
++      mkallsmall_utf(original, langnum);
++      for (std::size_t units_utf16 = 1; units_utf16 <= 3; ++units_utf16) {
++        std::vector<std::uint64_t> grams;
++        for (std::size_t start_utf16 = 0; start_utf16 + units_utf16 <= original.size(); ++start_utf16) {
++          std::uint64_t key = 0;
++          for (std::size_t j = 0; j < units_utf16; ++j) key = (key << 16) | static_cast<unsigned short>(original[start_utf16+j]);
++          grams.push_back(key);
++        }
++        std::sort(grams.begin(), grams.end()); grams.erase(std::unique(grams.begin(), grams.end()), grams.end());
++        for (auto key : grams) { ngram_postings[units_utf16-1][key].push_back(ordinal); ++posting_count; }
++      }
++      if (posting_count > 5000000 || ngram_roots.size() > 200000) {
++        ngram_roots.clear(); for (auto& posting : ngram_postings) posting.clear(); return;
++      }
++    }
++  }
++}
++std::vector<int> SuggestMgr::indexed_ngram_scores(const std::vector<w_char>& word) const {
++  std::vector<int> score(ngram_roots.size(), 0), matches(ngram_roots.size(), 0);
++  std::vector<bool> stopped(ngram_roots.size(), false);
++  for (std::size_t units_utf16 = 1; units_utf16 <= 3; ++units_utf16) {
++    std::fill(matches.begin(), matches.end(), 0);
++    for (std::size_t start_utf16 = 0; start_utf16 + units_utf16 <= word.size(); ++start_utf16) {
++      std::uint64_t key = 0;
++      for (std::size_t j = 0; j < units_utf16; ++j) key = (key << 16) | static_cast<unsigned short>(word[start_utf16+j]);
++      auto found = ngram_postings[units_utf16-1].find(key);
++      if (found != ngram_postings[units_utf16-1].end()) for (auto ordinal : found->second) ++matches[ordinal];
++    }
++    for (std::size_t ordinal = 0; ordinal < score.size(); ++ordinal) if (!stopped[ordinal]) {
++      score[ordinal] += matches[ordinal]; stopped[ordinal] = matches[ordinal] < 2;
++    }
++  }
++  for (std::size_t ordinal = 0; ordinal < score.size(); ++ordinal) {
++    const int penalty = static_cast<int>(ngram_roots[ordinal].original.size()) - static_cast<int>(word.size()) - 2;
++    if (penalty > 0) score[ordinal] -= penalty;
++  }
++  return score;
++}
+--- a/src/hunspell/hunspell.cxx
++++ b/src/hunspell/hunspell.cxx
+@@ -136,7 +136,7 @@
+  const char* get_wordchars() const;
+  const char* get_version() const;
+  int input_conv(const char* word, char* dest, size_t destsize);
+- bool prepare_map_index() { return pSMgr && pSMgr->prepare_map_index(); }
++ bool prepare_map_index() { return pSMgr && pSMgr->prepare_map_index(m_HMgrs); }
+  void set_trace_callback(HunspellTraceCallback callback, void* userdata);
+ 
+ private:

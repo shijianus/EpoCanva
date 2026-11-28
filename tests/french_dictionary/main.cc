@@ -190,8 +190,8 @@ void Conjugation() {
 void NativeParity() {
   const auto dictionary = LoadProduction();
   const auto native = Reference();
-  // Choose unambiguous corrections: native search has time cutoffs, so marginal
-  // alternatives on ambiguous words need not be identical between two calls.
+  // The reference keeps the original deterministic work budgets and no indexes.
+  // Require exact ordered equality for queries that finish within those budgets.
   for (const auto word : {u8"ecole", u8"construirent", u8"l'ecole", u8"coeur"}) {
     CHECK(dictionary->Suggest(word, fr::kMaxResults).values_utf8 == native->suggest(std::string(word)));
   }
@@ -379,6 +379,26 @@ beta
   CHECK(!tagged.values_utf8.empty() && tagged.values_utf8.front().find("po:noun") != std::string::npos);
   CHECK(Contains(dictionary->Stem("premots"), "mot"));
   CHECK(dictionary->Generate("radic", "mots").status == fr::Status::kInvalidWord);
+  Hunspell indexed(pair.aff.u8string().c_str(), pair.dic.u8string().c_str());
+  Hunspell reference(pair.aff.u8string().c_str(), pair.dic.u8string().c_str());
+  CHECK(indexed.prepare_map_index());
+  // Exhaustive small alphabet probes exercise repeated grams, MAP, affixes,
+  // capitalisation and native traversal/tie order without sharing the index.
+  for (const auto& word : {"mot", "ecole", "premott", "nomm", "radic", "aaaa", "alphx", "bteta"})
+    CHECK(indexed.suggest(word) == reference.suggest(word));
+  indexed.add(u8"écolier"); reference.add(u8"écolier");
+  CHECK(indexed.suggest("ecolier") == reference.suggest("ecolier"));
+  CHECK(indexed.prepare_map_index());
+  indexed.remove(u8"écolier"); reference.remove(u8"écolier");
+  CHECK(indexed.suggest("ecolier") == reference.suggest("ecolier"));
+
+  const auto two_suffix = MakePair("two_suffix", "SET UTF-8\nMAP 1\nMAP eE\n"
+      "SFX A Y 1\nSFX A 0 e/B .\nSFX B Y 1\nSFX B 0 s .\n", "1\nroot/A\n");
+  Hunspell fallback(two_suffix.aff.u8string().c_str(), two_suffix.dic.u8string().c_str());
+  Hunspell plain(two_suffix.aff.u8string().c_str(), two_suffix.dic.u8string().c_str());
+  CHECK(!fallback.prepare_map_index()); // unsafe MAP grammar must fully fall back
+  for (const auto& word : {"rootE", "rootEs", "rootxe", "roo"})
+    CHECK(fallback.suggest(word) == plain.suggest(word));
 }
 void Concurrency() {
   const auto dictionary = LoadProduction();

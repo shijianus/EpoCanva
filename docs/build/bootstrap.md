@@ -226,3 +226,20 @@ build/_local/wix-tool/wix.exe --version   # 期望 6.0.2+...
 | 探针报 `FAIL digest-mismatch` | 指纹字符串或哈希实现被改动 | 这是**预期行为**：用独立工具重算并同步常量，说明改动是有意的 |
 | 探针报 `FAIL utf8-*` | 源文件字节被换行/编码归一化破坏 | 检查 `.gitattributes` 与编辑器编码；探针内是硬编码转义，正常不受编辑器影响 |
 | `docs/build/` 下文件不出现在 `git status` | 构建排除模式未锚定 | 确认 `.gitignore` 用 `/build/` 而不是 `build/` |
+
+### Windows M1 Hunspell cold-query index
+
+`third_party/patches/0002-hunspell-map-prefix-index.patch` applies after 0001 to
+the verified build-tree copy only. Its SHA-256 and byte count are pinned in
+`data/manifests/backend-hunspell.sources.json`. It prepares a conservative sorted
+root/suffix prefix index to prune impossible MAP recursion, and inverted Unicode
+1/2/3-gram postings to compute the native ngram root score without repeatedly
+decoding/scanning the whole dictionary. Native acceptance, traversal order, flags,
+affix checking and deterministic budgets remain in force. Compound/complex-prefix
+or two-suffix grammars fall back for MAP; unsupported Unicode and allocation caps
+fall back for ngrams. Dictionary mutation invalidates both indexes. These are
+dictionary indexes, not caches of user queries; preparation occurs during load.
+The additional memory/load cost and cold/warm measurements are recorded in
+`docs/reports/windows-usable-m1-french.md`. Removing this optimisation requires
+removing its manifest/CMake application and the explicit prepare call together;
+the pinned upstream archive remains unchanged.

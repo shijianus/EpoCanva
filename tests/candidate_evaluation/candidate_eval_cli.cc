@@ -546,6 +546,7 @@ struct RepeatRow {
 
 struct RepeatResult {
   std::uint64_t latency_ns = 0;
+  bool cache_hit = false;
   bool search_complete = false;
   std::string snapshot_raw_utf8;
   std::string preedit_utf8;
@@ -553,6 +554,8 @@ struct RepeatResult {
 };
 
 struct CaseResult {
+  std::uint64_t cold_unique_prefix_latency_ns = 0;
+  epocanva::backend::testing::QueryTimings cold_timings;
   std::string id;
   std::uint32_t profile_id = 0;
   std::string status = "ok";
@@ -890,6 +893,11 @@ int Run(int argc, char** argv) {
         break;
       }
       Require(query_status == EPOCANVA_OK, "query", 3);
+      repeat_result.cache_hit = epocanva::backend::testing::LastQueryTimings().french_cache_hit;
+      if (query_ordinal == 0) {
+        result.cold_unique_prefix_latency_ns = repeat_result.latency_ns;
+        result.cold_timings = epocanva::backend::testing::LastQueryTimings();
+      }
       if (is_warmup) continue;
 
       epocanva_backend_profile_snapshot snapshot =
@@ -961,12 +969,20 @@ int Run(int argc, char** argv) {
     output << "{\"case_id\":" << Json(result.id)
            << ",\"profile_id\":" << result.profile_id
            << ",\"raw_input_utf8_hex\":" << Json(Utf8BytesHex(parsed.raw_input))
+           << ",\"cold_unique_prefix_latency_ns\":" << result.cold_unique_prefix_latency_ns
+           << ",\"cold_phases_ms\":{\"lexical\":" << result.cold_timings.lexical_ns / 1e6
+           << ",\"fr_validation\":" << result.cold_timings.french_validation_ns / 1e6
+           << ",\"fr_mutex_wait\":" << result.cold_timings.french_mutex_wait_ns / 1e6
+           << ",\"fr_spell\":" << result.cold_timings.french_spell_ns / 1e6
+           << ",\"fr_native_suggest\":" << result.cold_timings.french_native_ns / 1e6
+           << ",\"fr_copy\":" << result.cold_timings.french_copy_ns / 1e6 << '}'
            << ",\"status\":" << Json(result.status) << ",\"repeats\":[";
     for (std::size_t repeat_ordinal = 0; repeat_ordinal < result.repeats.size();
          ++repeat_ordinal) {
       const auto& repeat_result = result.repeats[repeat_ordinal];
       if (repeat_ordinal != 0) output << ',';
       output << "{\"latency_ns\":" << repeat_result.latency_ns
+             << ",\"cache_hit\":" << (repeat_result.cache_hit ? "true" : "false")
              << ",\"search_complete\":" << (repeat_result.search_complete ? "true" : "false")
              << ",\"snapshot_raw_utf8\":" << Json(repeat_result.snapshot_raw_utf8)
              << ",\"preedit_utf8\":" << Json(repeat_result.preedit_utf8)

@@ -24,6 +24,12 @@
       "upstream_checkout_modified": false,
       "application": "git apply --whitespace=nowarn to build/<preset>/hunspell-patched/src"
     },
+    "map_index_patch": {
+      "path": "third_party/patches/0002-hunspell-map-prefix-index.patch",
+      "sha256": "4d57f4e70091f58e7b2bc095980e72628d7efbe61b908821d07223a005202a7a",
+      "bytes": 15701,
+      "purpose": "Conservative immutable root/suffix prefix index prunes MAP combinatorial search. Native checks and output order retained; unsupported grammars fall back."
+    },
     "license_files": [
       { "path": "COPYING", "sha256": "640d90f6ee401241ff62834d0d1b33f83049e99b8bfdfa04ed1b0a1635dde3e7" },
       { "path": "COPYING.LESSER", "sha256": "7c6699c75f87b52bdc542db26d6b1b92892577cda46e20eceb79e2790a1c291b" },

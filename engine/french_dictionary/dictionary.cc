@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <mutex>
@@ -345,6 +346,9 @@ struct Dictionary::Impl {
   enum class Operation { kSuggest, kAnalyze, kStem, kGenerate };
   ListResult Query(Operation operation, std::string_view word_utf8,
                    std::string_view example_utf8, std::size_t max_results) const {
+    using Clock = std::chrono::steady_clock;
+    const auto begin = Clock::now();
+    const auto ns = [](auto a, auto b) { return std::chrono::duration<double, std::nano>(b - a).count(); };
     if (!native) return ListFailure(Status::kUnavailable);
     auto status = ValidateQuery(word_utf8);
     if (status != Status::kOk) return ListFailure(status);
@@ -356,9 +360,15 @@ struct Dictionary::Impl {
     result.status = Status::kOk;
     if (max_results == 0) return result;
     try {
+      const auto validated = Clock::now();
       std::lock_guard<std::mutex> lock(mutex);
+      const auto locked = Clock::now();
       const std::string word(word_utf8);
       result.input_correct = native->spell(word);
+      const auto spelled = Clock::now();
+      result.timing.validation_ns = ns(begin, validated);
+      result.timing.mutex_wait_ns = ns(validated, locked);
+      result.timing.spell_ns = ns(locked, spelled);
       std::vector<std::string> values;
       switch (operation) {
         case Operation::kSuggest:
@@ -385,7 +395,10 @@ struct Dictionary::Impl {
           break;
         }
       }
+      const auto suggested = Clock::now();
       CopyResults(std::move(values), max_results, operation == Operation::kAnalyze, &result);
+      result.timing.native_ns = ns(spelled, suggested);
+      result.timing.copy_ns = ns(suggested, Clock::now());
       return result;
     } catch (...) {
       // No exception message: upstream exceptions can contain user/static text.
@@ -449,6 +462,7 @@ std::shared_ptr<const Dictionary> Dictionary::Load(
     impl->native = std::make_unique<Hunspell>(aff.native_path_utf8.c_str(),
                                              dic.native_path_utf8.c_str());
     impl->native->set_trace_callback(nullptr, nullptr);
+    (void)impl->native->prepare_map_index();
     if (impl->native->get_dict_encoding() != "UTF-8")
       return fail(Status::kUnsupportedEncoding);
     impl->source.available = true;
