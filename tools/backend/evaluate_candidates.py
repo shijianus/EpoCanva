@@ -1198,10 +1198,10 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
     unverified: dict[str, dict[str, Any]] = {}
     observed_case_ids: dict[str, set[str]] = {}
     protocol: dict[str, Any] = {}
-    schemes = implemented_schemes(bindings)
+    available_schemes = implemented_schemes(bindings)
     for language, runs in per_run.items():
         cases = corpus[language]
-        verified_cases, excluded_cases = admitted_cases(cases, schemes)
+        verified_cases, excluded_cases = admitted_cases(cases, available_schemes)
         for case in excluded_cases:
             failures.append({"case_id": case["id"],
                              "reason": "scheme-not-implemented-in-binding-manifest"})

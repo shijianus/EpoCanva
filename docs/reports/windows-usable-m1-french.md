@@ -95,7 +95,10 @@ The small five-language baseline evaluator was also executed (`--mode baseline
 --runs 1 --repeat 2 --warmup-queries 1 --bootstrap-replicates 100`, current harness,
 `data/eval/candidate-v1/cases`, product resource root). First attempt exited 1:
 the supplied resource data directory lacked `default.yaml`. With the current
-binding-stress staged data directory it exited 0 and wrote results, but its **quality
-gate failed**: the legacy binding manifest still marks 13 cases' schemes unverified,
-and this 15-case smoke corpus does not meet qualification sample/protocol requirements.
+binding-stress staged data directory it exited 0 and wrote results. This exposed
+an existing evaluator variable-shadowing bug: the per-language output dictionary
+overwrote the set of available schemes after English, falsely excluding the other
+13 cases. A one-variable fix keeps those two meanings separate. The actual rerun
+measured all 15 cases with no case-level failures. Its **quality gate remains failed**
+because this smoke corpus/run protocol does not meet qualification requirements.
 This is diagnostic evidence only. No quality gate or policy was weakened.
