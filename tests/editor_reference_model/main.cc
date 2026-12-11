@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -18,6 +19,7 @@
 #include <stdexcept>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "edit_plan.h"
@@ -32,6 +34,8 @@ using epocanva::tsf::edit::test::TestHost;
 
 constexpr std::uint64_t kSeeds[] = {0x5eed000000000001ULL, 0x5eed000000000002ULL,
     0x5eed000000000003ULL, 0x5eed000000000004ULL, 0x5eed000000000005ULL};
+constexpr std::size_t kMaximumOperations = 100000;
+constexpr std::uint64_t kRunTimeoutMs = 120000;
 constexpr const char* kNames[] = {"insert", "delete", "caret-utf16", "selection-utf16",
                                  "undo", "invalid-state"};
 const std::array<std::u32string, 9> kText = {U"a", U"\u4e2d", U"\u00e9", U"\u3042",
@@ -159,6 +163,7 @@ struct Operation { unsigned kind, a, b, value; };
 struct HostSnapshot { std::wstring text; LONG start_utf16, end_utf16; };
 struct RunResult {
   std::string mismatch;
+  bool timed_out = false;
   std::size_t operations = 0;
   std::array<std::size_t, 6> counts{};
   std::uint64_t elapsed_ms = 0;
@@ -177,7 +182,8 @@ DWORD Handles() {
   return count;
 }
 
-RunResult Run(const std::vector<Operation>& operations) {
+RunResult Run(const std::vector<Operation>& operations,
+              std::uint64_t timeout_ms = kRunTimeoutMs) {
   RunResult result;
   result.handles_before = Handles(); result.working_set_before = WorkingSet();
   const ULONGLONG started_ms = GetTickCount64();
@@ -226,6 +232,11 @@ RunResult Run(const std::vector<Operation>& operations) {
       Require(SUCCEEDED(request) && SUCCEEDED(session_hr) && SUCCEEDED(applied), "host edit failed");
     };
     for (const auto& operation : operations) {
+      if (GetTickCount64() - started_ms >= timeout_ms) {
+        result.timed_out = true;
+        result.mismatch = "time-limit";
+        break;
+      }
       const unsigned kind = operation.kind == 6 ? 0 : operation.kind;
       Require(kind < 6, "invalid replay operation");
       ++result.operations; ++result.counts[kind];
@@ -355,6 +366,14 @@ RunResult Run(const std::vector<Operation>& operations) {
   return result;
 }
 
+bool ParsePositive(std::string_view text, int base, std::uint64_t* value) {
+  if (base == 16 && text.substr(0, 2) == "0x") text.remove_prefix(2);
+  if (text.empty()) return false;
+  const auto end = text.data() + text.size();
+  const auto parsed = std::from_chars(text.data(), end, *value, base);
+  return parsed.ec == std::errc{} && parsed.ptr == end && *value != 0;
+}
+
 std::vector<Operation> Generate(std::uint64_t seed, std::size_t count) {
   auto Next = [&]() { seed ^= seed >> 12; seed ^= seed << 25; seed ^= seed >> 27;
                      return static_cast<unsigned>((seed * 0x2545f4914f6cdd1dULL) >> 32); };
@@ -379,32 +398,45 @@ std::vector<Operation> ReadOperations(const std::string& path) {
   std::ifstream input(path, std::ios::binary);
   Require(static_cast<bool>(input), "replay read failed");
   std::vector<Operation> result;
-  std::string line;
-  while (std::getline(input, line)) {
+  // A row holds four decimal unsigned operands and three separators.
+  char line[48];
+  while (input.getline(line, sizeof(line))) {
     Operation operation{};
-    std::istringstream row(line);
+    const auto row_bytes = static_cast<std::size_t>(input.gcount()) - (input.eof() ? 0 : 1);
+    const std::string_view row_text(line, row_bytes);
+    Require(row_text.find_first_not_of("0123456789 \t\r") == std::string_view::npos,
+            "nondecimal replay operand");
+    std::istringstream row{std::string(row_text)};
     Require(bool(row >> operation.kind >> operation.a >> operation.b >> operation.value), "truncated replay row");
     row >> std::ws;
     Require(row.eof(), "extra replay operands");
-    Require(operation.kind < 7 && result.size() < 100000, "invalid replay operands");
+    Require(operation.kind < 7 && result.size() < kMaximumOperations, "invalid replay operands");
     result.push_back(operation);
   }
-  Require(input.eof() && !result.empty(), "empty or malformed replay");
+  Require(input.eof() && !input.bad() && !result.empty(), "empty or malformed replay");
   return result;
 }
 
 // Delta debugging, followed by a deletion sweep to prove one-minimality. Only
 // the same observed mismatch is retained; infrastructure exceptions never count.
 std::vector<Operation> Minimize(std::vector<Operation> sequence, const std::string& mismatch) {
+  constexpr std::uint64_t kReductionBudgetMs = 30000;
+  const auto started_ms = GetTickCount64();
+  const auto Reproduces = [&](const std::vector<Operation>& candidate) {
+    const auto elapsed_ms = GetTickCount64() - started_ms;
+    return elapsed_ms < kReductionBudgetMs &&
+        Run(candidate, kReductionBudgetMs - elapsed_ms).mismatch == mismatch;
+  };
   std::size_t partitions = 2;
-  while (sequence.size() >= 2) {
+  while (sequence.size() >= 2 && GetTickCount64() - started_ms < kReductionBudgetMs) {
     const std::size_t chunk_operations = (sequence.size() + partitions - 1) / partitions;
     bool reduced = false;
-    for (std::size_t first_operation = 0; first_operation < sequence.size(); first_operation += chunk_operations) {
+    for (std::size_t first_operation = 0; first_operation < sequence.size() && GetTickCount64() - started_ms < kReductionBudgetMs;
+         first_operation += chunk_operations) {
       auto candidate = sequence;
       const auto last_operation = std::min(first_operation + chunk_operations, candidate.size());
       candidate.erase(candidate.begin() + first_operation, candidate.begin() + last_operation);
-      if (Run(candidate).mismatch == mismatch) {
+      if (Reproduces(candidate)) {
         sequence = std::move(candidate); partitions = 2; reduced = true; break;
       }
     }
@@ -413,9 +445,10 @@ std::vector<Operation> Minimize(std::vector<Operation> sequence, const std::stri
       partitions = std::min(partitions * 2, sequence.size());
     }
   }
-  for (std::size_t operation_count = 0; operation_count < sequence.size();) {
+  for (std::size_t operation_count = 0;
+       operation_count < sequence.size() && GetTickCount64() - started_ms < kReductionBudgetMs;) {
     auto candidate = sequence; candidate.erase(candidate.begin() + operation_count);
-    if (Run(candidate).mismatch == mismatch) sequence = std::move(candidate);
+    if (Reproduces(candidate)) sequence = std::move(candidate);
     else ++operation_count;
   }
   return sequence;
@@ -437,8 +470,10 @@ void WriteReport(const std::string& path, const std::vector<RunResult>& results,
     const auto& result = results[seed_count];
     total_operations += result.operations; passed = passed && result.mismatch.empty();
     if (seed_count) output << ",\n";
-    output << "{\"seed\":\"0x" << std::hex << seeds[seed_count] << std::dec
-           << "\",\"operations\":" << result.operations << ",\"mismatches\":"
+    output << "{\"seed\":";
+    if (seeds[seed_count]) output << "\"0x" << std::hex << seeds[seed_count] << std::dec << '"';
+    else output << "null";
+    output << ",\"operations\":" << result.operations << ",\"mismatches\":"
            << (result.mismatch.empty() ? 0 : 1) << ",\"operation_counts\":{";
     for (unsigned category = 0; category < 6; ++category) {
       if (category) output << ',';
@@ -460,14 +495,25 @@ void WriteReport(const std::string& path, const std::vector<RunResult>& results,
 int main(int argc, char** argv) {
   std::string report, replay;
   bool force_fail = false, self_test = false;
+  std::uint64_t seed = 0, operation_limit = kMaximumOperations;
+  bool explicit_operation_limit = false;
   for (int argument_count = 1; argument_count < argc; ++argument_count) {
     const std::string argument = argv[argument_count];
     if (argument == "--report" && argument_count + 1 < argc) report = argv[++argument_count];
     else if (argument == "--replay" && argument_count + 1 < argc) replay = argv[++argument_count];
-    else if (argument == "--force-fail") force_fail = true;
+    else if (argument == "--seed" && argument_count + 1 < argc && !seed) {
+      const std::string_view value = argv[++argument_count];
+      if (!ParsePositive(value, value.substr(0, 2) == "0x" ? 16 : 10, &seed)) return 2;
+    } else if (argument == "--ops" && argument_count + 1 < argc && !explicit_operation_limit) {
+      explicit_operation_limit = true;
+      if (!ParsePositive(argv[++argument_count], 10, &operation_limit) ||
+          operation_limit > kMaximumOperations) return 2;
+    } else if (argument == "--force-fail") force_fail = true;
     else if (argument == "--self-test") self_test = true;
     else return 2;
   }
+  if ((self_test && force_fail) || ((self_test || force_fail || !replay.empty()) && seed) ||
+      (explicit_operation_limit && !seed) || (!replay.empty() && (self_test || force_fail))) return 2;
   try {
     // Probe report output before any expensive protocol work.
     if (!report.empty()) { std::ofstream probe(report, std::ios::binary); Require(bool(probe), "report open failed"); }
@@ -486,7 +532,8 @@ int main(int argc, char** argv) {
         WriteOperations(report + ".replay", minimal);
         Require(Run(ReadOperations(report + ".replay")).mismatch == negative.mismatch, "replay did not fail identically");
         const std::string malformed = report + ".malformed.replay";
-        for (const auto& row : {"0 0 0\n", "0 0 0 0 extra\n", "7 0 0 0\n", ""}) {
+        for (const auto& row : {"0 0 0\n", "0 0 0 0 extra\n", "7 0 0 0\n", "0 -1 0 0\n",
+                                "0 0 0 4294967296\n", ""}) {
           { std::ofstream output(malformed); output << row; }
           bool rejected = false;
           try { ReadOperations(malformed); } catch (const std::exception&) { rejected = true; }
@@ -497,21 +544,26 @@ int main(int argc, char** argv) {
       minimal.front().kind = 0;
       results.push_back(Run(minimal)); seeds.push_back(kSeeds[0]);
     } else if (!replay.empty()) {
-      results.push_back(Run(ReadOperations(replay))); seeds.push_back(kSeeds[0]);
+      results.push_back(Run(ReadOperations(replay))); seeds.push_back(0);
     } else {
       // Warm up COM/TSF once so before/after resource samples exclude first-load effects.
       Require(Run({}).mismatch.empty(), "warmup failed");
-      for (const auto seed : kSeeds) {
-        auto operations = Generate(seed, 100000);
+      const auto run_seeds = seed ? std::vector<std::uint64_t>{seed}
+          : std::vector<std::uint64_t>(std::begin(kSeeds), std::end(kSeeds));
+      for (const auto run_seed : run_seeds) {
+        auto operations = Generate(run_seed, static_cast<std::size_t>(operation_limit));
         const auto measured = Run(operations);
-        results.push_back(measured); seeds.push_back(seed);
+        results.push_back(measured); seeds.push_back(run_seed);
         std::printf("seed=0x%llx operations=%zu mismatch=%s ms=%llu handles=%lu->%lu\n",
-            static_cast<unsigned long long>(seed), measured.operations,
+            static_cast<unsigned long long>(run_seed), measured.operations,
             measured.mismatch.empty() ? "none" : measured.mismatch.c_str(),
             static_cast<unsigned long long>(measured.elapsed_ms), measured.handles_before, measured.handles_after);
         if (!report.empty()) WriteOperations(report + ".seed-" + std::to_string(seeds.size()) + ".replay", operations);
         if (!measured.mismatch.empty()) {
-          if (!report.empty()) WriteOperations(report + ".minimal.replay", Minimize(operations, measured.mismatch));
+          if (!report.empty() && !measured.timed_out) {
+            operations.resize(measured.operations);
+            WriteOperations(report + ".reduced.replay", Minimize(std::move(operations), measured.mismatch));
+          }
           break;
         }
       }

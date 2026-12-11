@@ -642,6 +642,46 @@ bool IsAsciiTokenCharacter(wchar_t unit) {
   }
 }
 
+// Check the right edge under the same edit cookie as the replacement. A zero
+// shift is safe only when the range already ends at the document end.
+EditRejectReason CheckTokenRightEdge(ITfContext* context, ITfRange* token,
+                                     TfEditCookie edit_cookie, HRESULT* result_hr) {
+  ITfRange* right = nullptr;
+  *result_hr = token->Clone(&right);
+  if (FAILED(*result_hr) || right == nullptr) return EditRejectReason::kBoundaryUnverified;
+  *result_hr = right->Collapse(edit_cookie, TF_ANCHOR_END);
+  LONG shifted_utf16 = 0;
+  if (SUCCEEDED(*result_hr)) {
+    *result_hr = right->ShiftEnd(edit_cookie, 1, &shifted_utf16, nullptr);
+  }
+  auto reason = EditRejectReason::kBoundaryUnverified;
+  if (SUCCEEDED(*result_hr) && shifted_utf16 == 1) {
+    wchar_t unit = 0;
+    if (ReadOneUnit(right, edit_cookie, &unit, result_hr)) {
+      WORD type = 0;
+      if (IsAsciiTokenCharacter(unit) || IsLowSurrogate(unit) ||
+          unit == L'\u200c' || unit == L'\u200d') {
+        reason = EditRejectReason::kCompositionRangeMismatch;
+      } else if (GetStringTypeW(CT_CTYPE3, &unit, 1, &type)) {
+        constexpr WORD kCombiningTypes = C3_NONSPACING | C3_DIACRITIC | C3_VOWELMARK;
+        reason = (type & kCombiningTypes) ? EditRejectReason::kCompositionRangeMismatch
+                                         : EditRejectReason::kNone;
+      }
+    }
+  } else if (SUCCEEDED(*result_hr) && shifted_utf16 == 0) {
+    ITfRange* document_end = nullptr;
+    *result_hr = context->GetEnd(edit_cookie, &document_end);
+    if (SUCCEEDED(*result_hr) && document_end != nullptr) {
+      LONG order = 0;
+      *result_hr = right->CompareEnd(edit_cookie, document_end, TF_ANCHOR_END, &order);
+      if (SUCCEEDED(*result_hr) && order == 0) reason = EditRejectReason::kNone;
+      document_end->Release();
+    }
+  }
+  right->Release();
+  return reason;
+}
+
 }  // namespace
 
 CompositionWriteOutcome CompositionWriter::ReplaceToken(const EditPlan& plan,
@@ -770,6 +810,13 @@ CompositionWriteOutcome CompositionWriter::ReplaceToken(const EditPlan& plan,
       outcome.reason = EditRejectReason::kCompositionRangeMismatch;
       return outcome;
     }
+  }
+  reason = CheckTokenRightEdge(context, caret, edit_cookie, &hr);
+  if (reason != EditRejectReason::kNone) {
+    caret->Release();
+    outcome.reason = reason;
+    outcome.operation_hr = hr;
+    return outcome;
   }
   hr = caret->SetText(edit_cookie, 0,
                       plan.text_utf16().empty() ? nullptr : plan.text_utf16().c_str(),

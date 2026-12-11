@@ -91,9 +91,9 @@ $identityHeader = Join-Path $imageDir 'epocanva_embedded_identity.h'
 [System.IO.File]::WriteAllText($identityHeader,
     ('#define EPOCANVA_EMBEDDED_MSI_SHA256 "' + $msiSha + '"' + [Environment]::NewLine),
     (New-Object System.Text.UTF8Encoding($false)))
-& $cl /nologo /std:c++17 /permissive- /utf-8 /W4 /EHsc /O2 /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN `
+& $cl /nologo /std:c++17 /permissive- /utf-8 /W4 /EHsc /O2 /MT /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN `
     ('/I' + $imageDir) `
-    /Fe:$image (Join-Path $RepoRoot 'tools\installer\bootstrapper.cc') /link /SUBSYSTEM:WINDOWS
+    ('/Fo' + (Join-Path $imageDir 'bootstrapper.obj')) /Fe:$image (Join-Path $RepoRoot 'tools\installer\bootstrapper.cc') /link /SUBSYSTEM:WINDOWS
 if ($LASTEXITCODE -ne 0) { Fail "bootstrapper compile failed with exit $LASTEXITCODE" 5 }
 
 # Append the payload blob: magic(8) + byte count(8 LE) + sha256(32) + msi bytes.

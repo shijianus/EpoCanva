@@ -176,8 +176,8 @@ Windows 头文件——这是 Android 复用的前提。
 | 模块 | 状态 |
 | --- | --- |
 | toolchain probe | 已实现（P0.1） |
-| CTest 基础设施 | 已实现；根工程当前 **78 条**用例（1 条符号链接用例在有权限限制时显式跳过） |
-| librime 引入与构建 | 已锁定 librime 1.17.0 @ `33e7814…`，两套构建（baseline / component-probe） |
+| CTest 基础设施 | 已实现。实际库存与环境依赖见本轮 CTest 清单及 [Local Gboard 报告](../reports/LOCAL-GBOARD-R0-R1.md) |
+| librime 引入与构建 | 已锁定 librime 1.17.0 @ `33e7814…`。原版、组件探针及编译进英文组件均有独立构建模式 |
 | 自有 C ABI | **已实现**：`epocanva_engine.h` v1 + `epocanva_backend.h` v1/v2，有 C 消费者测试 |
 | engine backend session | **已实现**（单会话单语言；五语言资源绑定；确认/ACK 协议） |
 | platform-win/tsf | **已实现注册导出与编辑路径**；本机未注册；当前包的真实宿主闭环未完成 |
@@ -194,4 +194,4 @@ Windows 头文件——这是 Android 复用的前提。
 | engine/data_store | schema v3（v1/v2 迁移、profile/language、衰减、正负反馈、手动词条、损坏隔离与清除）；产品持久写入仍关闭 |
 | engine/neural | 推理已实现；未接产品；默认不启用 |
 | 模型目录 / 下载 / 领域路由 | **未实现** |
-| 安装包、签名、CI | **未实现** |
+| 安装包、签名、CI | 已有内部 MSI/EXE 构建入口和 GitHub Actions。当前候选的验证、签名与实机验收状态见 [Local Gboard 报告](../reports/LOCAL-GBOARD-R0-R1.md) |

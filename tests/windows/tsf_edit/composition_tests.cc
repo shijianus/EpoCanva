@@ -1138,6 +1138,28 @@ int RunReplaceToken() {
               " ends=" + std::to_string(store.composition_end_calls));
   }
   {
+    // The host may insert text at an earlier caret or change text to its right
+    // after candidates were shown. A matching prefix alone is insufficient.
+    for (const auto* original : {L"abc helper", L"abc hel@example.com",
+                                 L"abc hel\u0301", L"abc hel\u200d\U0001f4bb"}) {
+      constexpr LONG caret_utf16 = 7;
+      Fixture fixture;
+      if (!fixture.Init(Document(original, caret_utf16))) return Finish();
+      const auto plan = AcceptPlan(EditPlan::BuildReplaceToken(
+          fixture.session->identity(), "hel", "hello", caret_utf16),
+          "ReplaceToken plan built before continuation");
+      if (!plan.has_value()) return Finish();
+      const auto before = StoreDiag(fixture);
+      const auto result = fixture.session->ApplySync(*plan);
+      ExpectRejected(result, EditRejectReason::kCompositionRangeMismatch,
+                     "a token continuing to the right is not replaced");
+      CheckText(fixture.document->text_utf16(), original,
+                "right-side continuation preserves host text");
+      Check(StoreDiag(fixture).set_text_calls == before.set_text_calls,
+            "the refused prefix replacement issued no SetText", "");
+    }
+  }
+  {
     Fixture fixture;
     if (!fixture.Init(Document(L"abc hex", 7))) {
       return Finish();
