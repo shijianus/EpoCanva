@@ -2,6 +2,13 @@
 
 状态：基线草案，随阶段推进更新。本文只记录**要求与验收原则**，不描述已实现功能。
 
+2026-12-05 完整产品任务明确：第一款完整产品必须同时交付 Windows 原生 TSF/MSI/EXE、
+Android 原生 IME/JNI/APK，以及按 `LanguagePriority()` 推进的七种核心语言、中文地区与方案。
+Windows M1 是首先收口的中间里程碑。现有 Windows-only Beta 提案仍未批准，不能据此缩小
+完整产品范围。当前事实与本轮唯一优先事项见
+[M1 收口报告](../reports/LOCAL-GBOARD-FIRST-PRODUCT.md) 和
+[接力记录](../reports/LOCAL-GBOARD-HANDOFF.md)。
+
 ## 1. 产品定位
 
 EpoCanva 是**以英语体验为最高优先级、覆盖世界主流语言、离线优先、跨平台、具备本机

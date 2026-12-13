@@ -23,7 +23,18 @@ std::map<DWORD, epocanva::tsf::product::ProductTextController*> g_controllers;
 void* g_entered_event = nullptr;
 void* g_release_event = nullptr;
 
-epocanva::tsf::product::ProductTextController* CurrentControllerLocked() {
+struct CandidateWorkPause {
+  const epocanva::tsf::product::ProductTextController* controller = nullptr;
+  LONG caret_utf16 = -1;
+  unsigned long long token_utf16_code_units = 0;
+  HANDLE reached_event = nullptr;
+  HANDLE release_event = nullptr;
+  EpoCanvaTestCandidateWorkPause state = {};
+};
+std::mutex g_work_pause_mutex;
+std::map<DWORD, CandidateWorkPause> g_work_pauses;
+
+ epocanva::tsf::product::ProductTextController* CurrentControllerLocked() {
   const auto found = g_controllers.find(::GetCurrentThreadId());
   return found == g_controllers.end() ? nullptr : found->second;
 }
@@ -39,14 +50,108 @@ void SetTestController(ProductTextController* controller) {
   const DWORD thread = ::GetCurrentThreadId();
   if (controller == nullptr) {
     g_controllers.erase(thread);
+    std::lock_guard<std::mutex> pause_guard(g_work_pause_mutex);
+    g_work_pauses.erase(thread);
   } else {
     g_controllers[thread] = controller;
   }
 }
 
+void CaptureCandidateWorkPauseForTest(const ProductTextController* controller,
+    const coordinator::CoordinatorSnapshot& state, unsigned long long host_revision,
+    LONG caret_utf16, unsigned long long token_utf16_code_units) {
+  std::lock_guard<std::mutex> guard(g_work_pause_mutex);
+  const auto found = g_work_pauses.find(::GetCurrentThreadId());
+  if (found == g_work_pauses.end()) return;
+  auto& pause = found->second;
+  if (pause.controller != controller || pause.state.reached ||
+      pause.caret_utf16 != caret_utf16 || pause.token_utf16_code_units != token_utf16_code_units ||
+      !state.bound || state.phase != coordinator::WorkPhase::kEnginePending ||
+      state.work_kind != coordinator::WorkKind::kBackendWork || state.work_id == 0) return;
+  pause.state.host_revision = host_revision;
+  pause.state.context_id = state.identity.context_id;
+  pause.state.generation = state.identity.generation;
+  pause.state.work_id = state.work_id;
+  pause.state.work_generation = state.work_generation;
+  pause.state.candidate_snapshots = state.candidate_snapshots;
+  pause.state.engine_results_taken = state.engine_results_taken;
+  pause.state.reached = 1;
+  ::SetEvent(pause.reached_event);
+}
+
+bool HoldCandidateWorkForTest(const ProductTextController* controller,
+    const coordinator::CoordinatorSnapshot& state) {
+  std::lock_guard<std::mutex> guard(g_work_pause_mutex);
+  const auto found = g_work_pauses.find(::GetCurrentThreadId());
+  if (found == g_work_pauses.end()) return false;
+  const auto& pause = found->second;
+  return pause.controller == controller && pause.state.reached && state.bound &&
+      state.phase == coordinator::WorkPhase::kEnginePending &&
+      state.work_id == pause.state.work_id && state.work_generation == pause.state.work_generation &&
+      state.identity.context_id == pause.state.context_id &&
+      state.identity.generation == pause.state.generation &&
+      ::WaitForSingleObject(pause.release_event, 0) == WAIT_TIMEOUT;
+}
+
 }  // namespace product
 }  // namespace tsf
 }  // namespace epocanva
+
+extern "C" int EpoCanvaTestQueryRomajiBinding(EpoCanvaTestRomajiBinding* out) {
+  if (out == nullptr) return 1;
+  *out = EpoCanvaTestRomajiBinding{};
+  std::lock_guard<std::mutex> guard(g_controller_mutex);
+  auto* controller = CurrentControllerLocked();
+  if (controller == nullptr) return 2;
+  const auto snapshot = controller->Snapshot().coordinator;
+  out->context_id = snapshot.identity.context_id;
+  out->generation = snapshot.identity.generation;
+  out->work_id = snapshot.work_id;
+  out->work_generation = snapshot.work_generation;
+  out->candidate_snapshots = snapshot.candidate_snapshots;
+  out->engine_results_taken = snapshot.engine_results_taken;
+  out->bound = snapshot.bound ? 1 : 0;
+  return 0;
+}
+
+extern "C" int EpoCanvaTestArmCandidateWorkPause(
+    long long caret_utf16, unsigned long long token_utf16_code_units,
+    void* reached_event, void* release_event) {
+  if (caret_utf16 < 0 || caret_utf16 > LONG_MAX || token_utf16_code_units == 0 ||
+      reached_event == nullptr || release_event == nullptr ||
+      ::WaitForSingleObject(static_cast<HANDLE>(reached_event), 0) != WAIT_TIMEOUT ||
+      ::WaitForSingleObject(static_cast<HANDLE>(release_event), 0) != WAIT_TIMEOUT) return 1;
+  std::lock_guard<std::mutex> controller_guard(g_controller_mutex);
+  const auto* controller = CurrentControllerLocked();
+  if (controller == nullptr) return 2;
+  std::lock_guard<std::mutex> guard(g_work_pause_mutex);
+  const DWORD thread = ::GetCurrentThreadId();
+  if (g_work_pauses.find(thread) != g_work_pauses.end()) return 3;
+  CandidateWorkPause pause;
+  pause.controller = controller;
+  pause.caret_utf16 = static_cast<LONG>(caret_utf16);
+  pause.token_utf16_code_units = token_utf16_code_units;
+  pause.reached_event = static_cast<HANDLE>(reached_event);
+  pause.release_event = static_cast<HANDLE>(release_event);
+  g_work_pauses.emplace(thread, pause);
+  return 0;
+}
+
+extern "C" int EpoCanvaTestQueryCandidateWorkPause(EpoCanvaTestCandidateWorkPause* out) {
+  if (out == nullptr) return 1;
+  *out = {};
+  std::lock_guard<std::mutex> guard(g_work_pause_mutex);
+  const auto found = g_work_pauses.find(::GetCurrentThreadId());
+  if (found == g_work_pauses.end()) return 2;
+  *out = found->second.state;
+  return 0;
+}
+
+extern "C" int EpoCanvaTestClearCandidateWorkPause() {
+  std::lock_guard<std::mutex> guard(g_work_pause_mutex);
+  g_work_pauses.erase(::GetCurrentThreadId());
+  return 0;
+}
 
 extern "C" int EpoCanvaTestQueryCounters(EpoCanvaTestCounters* out) {
   using namespace epocanva::tsf::product;
@@ -294,6 +399,38 @@ extern "C" int EpoCanvaTestSelectCandidate(unsigned long long snapshot_version,
   selection.generation = snapshot.identity.generation;
   selection.page_index = page_index;
   selection.caret_utf16 = snapshot.caret_utf16;
+  controller->OnUiFinalize(selection);
+  return 0;
+}
+
+extern "C" int EpoCanvaTestCandidateIdentity(unsigned long long* context_id,
+    unsigned long long* generation, long long* caret_utf16) {
+  if (context_id == nullptr || generation == nullptr || caret_utf16 == nullptr) return 1;
+  std::lock_guard<std::mutex> guard(g_controller_mutex);
+  auto* controller = CurrentControllerLocked();
+  if (controller == nullptr) return 2;
+  const auto snapshot = controller->CandidateSnapshotForTest();
+  if (!snapshot.valid) return 3;
+  *context_id = snapshot.identity.context_id;
+  *generation = snapshot.identity.generation;
+  *caret_utf16 = snapshot.caret_utf16;
+  return 0;
+}
+
+extern "C" int EpoCanvaTestReplayCandidateSelection(
+    unsigned long long snapshot_version, unsigned long long context_id,
+    unsigned long long generation, int page_index, long long caret_utf16) {
+  using namespace epocanva::tsf::product;
+  if (caret_utf16 < LONG_MIN || caret_utf16 > LONG_MAX) return 1;
+  std::lock_guard<std::mutex> guard(g_controller_mutex);
+  auto* controller = CurrentControllerLocked();
+  if (controller == nullptr) return 2;
+  CandidateUiSelection selection;
+  selection.snapshot_version = snapshot_version;
+  selection.context_id = context_id;
+  selection.generation = generation;
+  selection.page_index = page_index;
+  selection.caret_utf16 = static_cast<LONG>(caret_utf16);
   controller->OnUiFinalize(selection);
   return 0;
 }

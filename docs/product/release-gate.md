@@ -1,5 +1,7 @@
 # Windows acceptance and public-release gate
 
+The first complete product requires Windows and Android plus all seven core languages and the separately accepted Chinese regions/schemes. Windows M1 is an intermediate milestone; `windows-public-beta-scope.md` remains `proposed_not_approved`. The existing five-language internal Windows gate is not full-product completion. Current measured results and unresolved packaging/desktop prerequisites are recorded in [the M1 completion report](../reports/LOCAL-GBOARD-FIRST-PRODUCT.md). No report or passing fixture grants distribution authorization.
+
 `tools/product/check_release.ps1` checks one exact candidate and reports technical acceptance, public-distribution authorization and signatures separately. The user selected AGPL-3.0-only and internal unsigned acceptance first; `docs/product/license-decision.md` and `data/manifests/license-decision.json` record that scope. They do not approve public release or word-list redistribution jurisdictions.
 
 ## Run and result semantics

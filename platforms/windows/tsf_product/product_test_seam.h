@@ -183,6 +183,36 @@ struct EpoCanvaTestCounters {
 };
 
 __declspec(dllexport) int EpoCanvaTestQueryCounters(EpoCanvaTestCounters* out);
+// FIX-248A: text-free current coordinator identity, independent of the menu identity.
+// The generation describes a live binding only when bound is nonzero.
+struct EpoCanvaTestRomajiBinding {
+  unsigned long long context_id;
+  unsigned long long generation;
+  unsigned long long work_id;
+  unsigned long long work_generation;
+  unsigned long long candidate_snapshots;
+  unsigned long long engine_results_taken;
+  int bound;
+};
+__declspec(dllexport) int EpoCanvaTestQueryRomajiBinding(EpoCanvaTestRomajiBinding* out);
+// FIX-248D3: pause one real submitted host-read work before coordinator result consumption.
+// The worker may already have a result; this gate proves EnginePending, not worker execution.
+struct EpoCanvaTestCandidateWorkPause {
+  unsigned long long host_revision;
+  unsigned long long context_id;
+  unsigned long long generation;
+  unsigned long long work_id;
+  unsigned long long work_generation;
+  unsigned long long candidate_snapshots;
+  unsigned long long engine_results_taken;
+  int reached;
+};
+__declspec(dllexport) int EpoCanvaTestArmCandidateWorkPause(
+    long long caret_utf16, unsigned long long token_utf16_code_units,
+    void* reached_event, void* release_event);
+__declspec(dllexport) int EpoCanvaTestQueryCandidateWorkPause(
+    EpoCanvaTestCandidateWorkPause* out);
+__declspec(dllexport) int EpoCanvaTestClearCandidateWorkPause();
 // Copies one current candidate text (UTF-16 code units, NUL-terminated). Returns the code
 // unit count, or -1 when no controller/menu/index exists.
 __declspec(dllexport) int EpoCanvaTestCandidateText(unsigned index, wchar_t* buffer,
@@ -192,6 +222,14 @@ __declspec(dllexport) int EpoCanvaTestCandidateKind(unsigned index);
 // Delivers a UI-style selection through the same validated path a click uses.
 __declspec(dllexport) int EpoCanvaTestSelectCandidate(unsigned long long snapshot_version,
                                                       int page_index);
+// Reads the current valid menu's binding identity and caret (UTF-16 code units).
+__declspec(dllexport) int EpoCanvaTestCandidateIdentity(unsigned long long* context_id,
+    unsigned long long* generation, long long* caret_utf16);
+// Replays a captured UI request without substituting the current binding identity.
+// Zero means delivered; acceptance/refusal is observed through the real counters.
+__declspec(dllexport) int EpoCanvaTestReplayCandidateSelection(
+    unsigned long long snapshot_version, unsigned long long context_id,
+    unsigned long long generation, int page_index, long long caret_utf16);
 // Replaces the engine start with one that signals `entered_event` and blocks on
 // `release_event`. Returns 0 on success.
 __declspec(dllexport) int EpoCanvaTestBeginBlockingStart(void* entered_event,
@@ -221,9 +259,17 @@ __declspec(dllexport) int EpoCanvaTestEngineFailure(char* buffer, unsigned capac
 
 namespace epocanva {
 namespace tsf {
+namespace coordinator {
+struct CoordinatorSnapshot;
+}
 namespace product {
 class ProductTextController;
 void SetTestController(ProductTextController* controller);
+void CaptureCandidateWorkPauseForTest(const ProductTextController* controller,
+    const coordinator::CoordinatorSnapshot& state, unsigned long long host_revision,
+    LONG caret_utf16, unsigned long long token_utf16_code_units);
+bool HoldCandidateWorkForTest(const ProductTextController* controller,
+    const coordinator::CoordinatorSnapshot& state);
 }  // namespace product
 }  // namespace tsf
 }  // namespace epocanva

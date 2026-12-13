@@ -2,13 +2,23 @@
 
 ## 状态
 
-Accepted（原型）。实现：`engine/ranking/adaptive_ranker.{h,cc}`；
-测试：`tests/adaptive_ranking`（13 条 CTest）。
-**未接进 `engine/backend` 或 TSF 产品路径**，因此不构成"产品已会智能排序"。
+Accepted（已接后端；权重未校准）。实现：`engine/ranking/adaptive_ranker.{h,cc}`；
+独立测试：`tests/adaptive_ranking`。实际测试数量以本次 CTest inventory 为准。
+`engine/backend/backend_api.cc` 已使用 Session 自有 ranker 对真实补全候选重排，
+并通过统一后端进入 TSF 产品路径；不能再描述为未接线原型。
+这不代表七语言质量达标、完整语言识别或已安装宿主验收完成。
+
+2026-12-05 核对：后端将已有候选顺序转成归一化 prior，
+`prefix/context/source/language` 权重为 0、`lexical` 为 1，
+`personal/negative` 均为 0.25；不把原始后端模型分数再加一次。
+原文候选在此 pass 之外保留首位，NEXT_WORD 继续使用统计模型顺序。
+相关实现见 `backend_api.cc` 的偏好读取与 `session.detection.Rank` 调用，
+以及 [M1 收口报告](../reports/LOCAL-GBOARD-FIRST-PRODUCT.md)。
+Rime 去重与原生 ordinal 的对应、跨语言校准及独立保留集仍须后续验证。
 
 ## 背景
 
-现有排序把若干未标定项直接相加：
+接线前的排序审计记录如下（行号为当时版本，不是当前源码定位）：
 
 - `engine/lexical_service/lexical_service.cc:313-325`：
   `log1p(static) + 0.75*log1p(learned) + 1.25*log1p(context)`；
@@ -48,7 +58,7 @@ Accepted（原型）。实现：`engine/ranking/adaptive_ranker.{h,cc}`；
 
 | 方案 | 未采纳原因 |
 | --- | --- |
-| 直接改 `backend_api.cc` 的现有分数 | 56 项后端测试依赖当前排序；会破坏既有证据，且属于一次性推倒已通过测试的实现 |
+| 在原始模型分数上直接叠加新分数 | 量纲未校准；当前集成改用已有顺序作为 prior，保留独立回归 |
 | 用 softmax 概率作为统一分数 | 各语言模型的分词与词表不同，概率不可比；需要额外校准集 |
 | 把原样候选只作为一个权重项 | 权重可被更大的模型分数压过，违反"原文优先" |
 | 自动识别语言直接决定候选栏 | 会产生抖动；用户显式选择必须优先 |
@@ -68,7 +78,7 @@ Accepted（原型）。实现：`engine/ranking/adaptive_ranker.{h,cc}`；
 
 - 默认权重未校准，混合权重排序只能保证一致性，不能保证质量。
 - 硬分层使"用户打的错词"也永远第一；这是刻意取舍：宁可保留原文，也不擅自替换。
-- 与现有 `backend_api.cc` 的分数并存，接线时必须删除重复计分，否则同一特征会被算两次。
+- 后端补全重排使用顺序 prior，仍需审计上游候选融合及偏好来源，不能据此宣称所有路径都已消除重复计分。
 
 ## 重新评估条件
 

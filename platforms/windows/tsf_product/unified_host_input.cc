@@ -1,5 +1,8 @@
 #include "text_service_controller.h"
 #include "product_engine_bootstrap.h"
+#ifdef EPOCANVA_TSF_DIRECT_SINK_TEST
+#include "product_test_seam.h"
+#endif
 namespace epocanva::tsf::product {
 namespace engine = ::epocanva::windows::engine;
 bool ProductTextController::HandleUnifiedHostKey(const BuiltKey& key) {
@@ -72,5 +75,9 @@ void ProductTextController::PumpUnifiedHostContext() {
   suggestion_stale_ = false; token_abandoned_ = false;
   candidate_dismissed_version_ = 0;
   ResetCandidateAnchorRetry();
+#ifdef EPOCANVA_TSF_DIRECT_SINK_TEST
+  CaptureCandidateWorkPauseForTest(this, coordinator_->Snapshot(),
+      host_context_submitted_revision_, captured.caret_utf16, captured.token_utf16.size());
+#endif
 }
 }  // namespace epocanva::tsf::product

@@ -144,9 +144,11 @@ Windows 头文件——这是 Android 复用的前提。
 - `engine/data_store/windows_learning_repository.cc`：原子写（临时文件 + 刷盘 + 句柄重命名）、
   目录级共享锁、迁移前 `.v2` 备份、损坏文件 `.corrupt` 隔离、显式清除覆盖 data/tmp/backup/corrupt、
   `DeleteAll` 覆盖所有 profile。每个 profile 使用独立 catalog namespace。
-- **产品持久学习仍关闭**：`ProductLearningWritesPermitted()` 为 false，因为 TSF 的字段权限
-  判定是一次查询，不是覆盖排队、worker、确认和持久化的 OS 锁。产品会读取既有 v3 偏好，
-  设置页显示"录制不可用"并提供真实清除入口；不能在无证据时宣称产品会写入学习。
+- **产品持久学习默认关闭，显式授权路径已接入 M1**：设置动作生成可撤销的持久 consent
+  generation；worker 使用实时字段 capability，仓库在跨进程锁下重新核对 generation。
+  opt-out/clear 先持久拒绝再清除。`ProductLearningWritesPermitted()` 现在表示能力可用，
+  不表示用户已经同意。Unknown/敏感字段仍拒绝读写；这不是 OS 字段锁。
+  受控验证和未完成的已安装宿主验收见 `docs/reports/windows-usable-m1-learning.md`。
 
 ### 2.8 可选神经层
 
@@ -176,22 +178,22 @@ Windows 头文件——这是 Android 复用的前提。
 | 模块 | 状态 |
 | --- | --- |
 | toolchain probe | 已实现（P0.1） |
-| CTest 基础设施 | 已实现；根工程当前 **78 条**用例（1 条符号链接用例在有权限限制时显式跳过） |
-| librime 引入与构建 | 已锁定 librime 1.17.0 @ `33e7814…`，两套构建（baseline / component-probe） |
+| CTest 基础设施 | 已实现；当前实际 inventory、JUnit 与失败见 [M1 收口报告](../reports/LOCAL-GBOARD-FIRST-PRODUCT.md)，不沿用历史数量 |
+| librime 引入与构建 | 已锁定 librime 1.17.0 @ `33e7814…`；baseline、component-probe、english-completion 为独立构建模式 |
 | 自有 C ABI | **已实现**：`epocanva_engine.h` v1 + `epocanva_backend.h` v1/v2，有 C 消费者测试 |
 | engine backend session | **已实现**（单会话单语言；五语言资源绑定；确认/ACK 协议） |
 | platform-win/tsf | **已实现注册导出与编辑路径**；本机未注册；当前包的真实宿主闭环未完成 |
-| platform-win/tsf_product | 已实现控制器、候选窗口、权限门、STA 唤醒；产品只读既有偏好，持久写入因字段锁未证明而关闭 |
+| platform-win/tsf_product | 已实现控制器、候选窗口、权限门、STA 唤醒；学习默认关闭，M1 有显式 consent 与 worker 撤销路径，宿主验收仍待完成 |
 | platform-win/text | 已实现严格 UTF-8↔UTF-16 与边界表 |
 | platform-android/ime | **未实现** |
-| engine/locale | **已实现**（本轮）：BCP 47 + profile 注册表 + 3 条 CTest |
+| engine/locale | **已实现**：BCP 47、profile 注册表及唯一 LanguagePriority；无实现的方案不能解析为可用 |
 | engine/language_packages | 已实现；语言身份与优先级改为委托 `engine/locale` |
 | engine/languages/en | 部分实现（见 §2.5）；不满足完整英文验收 |
 | engine/languages/{zh,fr,ja,ko} | 部分实现，各有独立单测 |
 | engine/lexical_service | 已实现（en/fr/ko 词法候选、拼写、形态、分段） |
 | engine/prediction | 已实现（n-gram、缩写解码、前缀索引） |
-| engine/ranking | 已实现；14 条 CTest；仅读偏好已接 COMPLETION 后端候选（有界、未校准）；NEXT_WORD 未接 |
-| engine/data_store | schema v3（v1/v2 迁移、profile/language、衰减、正负反馈、手动词条、损坏隔离与清除）；产品持久写入仍关闭 |
+| engine/ranking | 已接 COMPLETION 后端候选（有界、未校准）；NEXT_WORD 保持统计模型顺序，见 ADR 0006 |
+| engine/data_store | schema v3、迁移、profile 隔离、损坏恢复、清除与可撤销 consent；默认无授权，不将受控测试等同宿主验收 |
 | engine/neural | 推理已实现；未接产品；默认不启用 |
 | 模型目录 / 下载 / 领域路由 | **未实现** |
-| 安装包、签名、CI | **未实现** |
+| 安装包、签名、CI | 已有收据、严格暂存、对应源码、MSI、EXE 与 CI 入口；当前包、签名和真实宿主状态见 M1 收口报告 |

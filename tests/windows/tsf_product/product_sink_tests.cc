@@ -16,11 +16,13 @@
 // external-edit recovery and two STA sessions in one process sharing one engine.
 //
 // PRIVACY. All input in this file is fixed test data. Failures report lengths and the first
-// differing UTF-16 offset, never the document text.
+// differing UTF-16 offset. Romaji diagnostics may print escaped UTF-16 code units from the
+// controlled "nihon" fixture; content outside its fixed alphabet is redacted.
 #include <windows.h>
 #include <msctf.h>
 #include <inputscope.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -28,6 +30,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <map>
@@ -35,6 +38,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "identifiers.h"
@@ -57,6 +61,27 @@ using epocanva::tsf::context::test::TestDocumentOptions;
 using epocanva::tsf::context::test::TestHost;
 
 int g_failures = 0;
+bool g_trace_host_focus = false;
+bool g_maintain_prediction_focus = false;
+bool g_diagnostic_focus_loss = false;
+bool g_controlled_romaji_focus_recovery = false;
+std::string g_diagnostic_prediction_case;
+
+// Only the owned Romaji STA installs this hook. It observes existing pump and
+// teardown boundaries; it never adds a message pump or a focus/edit operation.
+struct RomajiTraceHook {
+  TestHost* host = nullptr;
+  void* owner = nullptr;
+  void (*observe)(void*, const char*) = nullptr;
+};
+thread_local RomajiTraceHook g_romaji_trace_hook;
+
+void ObserveRomaji(TestHost* host, const char* boundary) {
+  if (host != nullptr && host == g_romaji_trace_hook.host &&
+      g_romaji_trace_hook.observe != nullptr) {
+    g_romaji_trace_hook.observe(g_romaji_trace_hook.owner, boundary);
+  }
+}
 
 // One readiness budget covers worker activation plus ReadyToType. The main
 // thread waits until deadline + margin, so it cannot time out while the worker
@@ -599,6 +624,9 @@ using SeamQueryFn = int (*)(SeamCounters*);
 using SeamTextFn = int (*)(unsigned, wchar_t*, unsigned);
 using SeamKindFn = int (*)(unsigned);
 using SeamSelectFn = int (*)(unsigned long long, int);
+using SeamIdentityFn = int (*)(unsigned long long*, unsigned long long*, long long*);
+using SeamReplayFn = int (*)(unsigned long long, unsigned long long,
+                             unsigned long long, int, long long);
 using SeamBeginStartFn = int (*)(void*, void*);
 using SeamResetFn = int (*)();
 using SeamStateFn = int (*)();
@@ -612,6 +640,8 @@ struct ProductSeam {
   SeamTextFn text = nullptr;
   SeamKindFn kind = nullptr;
   SeamSelectFn select = nullptr;
+  SeamIdentityFn candidate_identity = nullptr;
+  SeamReplayFn replay_selection = nullptr;
   SeamBeginStartFn begin_start = nullptr;
   SeamResetFn reset = nullptr;
   SeamStateFn state = nullptr;
@@ -644,6 +674,10 @@ ProductSeam LoadSeam(LoadedProduct& product) {
       ::GetProcAddress(product.module, "EpoCanvaTestCandidateKind"));
   seam.select = reinterpret_cast<SeamSelectFn>(
       ::GetProcAddress(product.module, "EpoCanvaTestSelectCandidate"));
+  seam.candidate_identity = reinterpret_cast<SeamIdentityFn>(
+      ::GetProcAddress(product.module, "EpoCanvaTestCandidateIdentity"));
+  seam.replay_selection = reinterpret_cast<SeamReplayFn>(
+      ::GetProcAddress(product.module, "EpoCanvaTestReplayCandidateSelection"));
   seam.begin_start = reinterpret_cast<SeamBeginStartFn>(
       ::GetProcAddress(product.module, "EpoCanvaTestBeginBlockingStart"));
   seam.reset = reinterpret_cast<SeamResetFn>(
@@ -876,6 +910,7 @@ void PumpSlice(TestHost& host, DWORD milliseconds) {
     g_pump_event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
   }
   host.PumpUntil(g_pump_event, milliseconds);
+  ObserveRomaji(&host, "pump-return");
 }
 
 void PrintTextDiff(const std::wstring& actual, const std::wstring& expected) {
@@ -1263,6 +1298,281 @@ bool SendShortcut(InputRoute* route, UINT vk,
   return SendVirtualKey(route, vk, std::wstring(), false, error);
 }
 
+struct CanonicalIdentity {
+  HRESULT hr = E_POINTER;
+  std::uintptr_t value = 0;
+};
+
+CanonicalIdentity ReadCanonicalIdentity(IUnknown* object) {
+  CanonicalIdentity identity;
+  IUnknown* canonical = nullptr;
+  if (object != nullptr) {
+    identity.hr = object->QueryInterface(IID_IUnknown,
+                                         reinterpret_cast<void**>(&canonical));
+  }
+  if (canonical != nullptr) {
+    identity.value = reinterpret_cast<std::uintptr_t>(canonical);
+    canonical->Release();
+  }
+  return identity;
+}
+
+// Values only: no diagnostic COM reference survives a snapshot. Identity values are
+// for same-snapshot comparisons, not evidence that an object survived between polls.
+struct HostFocusSnapshot {
+  DWORD thread_id = 0;
+  HRESULT apartment_hr = E_FAIL;
+  APTTYPE apartment = APTTYPE_CURRENT;
+  APTTYPEQUALIFIER apartment_qualifier = APTTYPEQUALIFIER_NONE;
+  HWND window = nullptr;
+  BOOL window_valid = FALSE;
+  DWORD window_thread = 0;
+  DWORD window_process = 0;
+  HWND win32_focus = nullptr;
+  BOOL win32_focus_valid = FALSE;
+  DWORD win32_focus_thread = 0;
+  HRESULT thread_focus_hr = E_POINTER;
+  BOOL thread_has_focus = FALSE;
+  HRESULT focus_hr = E_POINTER;
+  bool has_focused_manager = false;
+  HRESULT expected_manager_hr = E_POINTER;
+  bool has_expected_manager = false;
+  HRESULT top_hr = E_POINTER;
+  bool has_top_context = false;
+  HRESULT expected_top_hr = E_POINTER;
+  bool has_expected_top_context = false;
+  CanonicalIdentity expected_top_context;
+  CanonicalIdentity actual_manager;
+  CanonicalIdentity expected_manager;
+  CanonicalIdentity actual_context;
+  CanonicalIdentity expected_context;
+
+  auto key() const {
+    return std::tie(thread_id, apartment_hr, apartment, apartment_qualifier,
+                    window, window_valid, window_thread, window_process, win32_focus,
+                    win32_focus_valid, win32_focus_thread, thread_focus_hr,
+                    thread_has_focus, focus_hr, has_focused_manager,
+                    expected_manager_hr, has_expected_manager, top_hr,
+                    has_top_context, expected_top_hr, has_expected_top_context,
+                    expected_top_context.hr, expected_top_context.value,
+                    actual_manager.hr, actual_manager.value,
+                    expected_manager.hr, expected_manager.value, actual_context.hr,
+                    actual_context.value, expected_context.hr, expected_context.value);
+  }
+  bool manager_matches() const {
+    return SUCCEEDED(actual_manager.hr) && SUCCEEDED(expected_manager.hr) &&
+           actual_manager.value != 0 && actual_manager.value == expected_manager.value;
+  }
+  bool top_matches() const {
+    return SUCCEEDED(actual_context.hr) && SUCCEEDED(expected_context.hr) &&
+           actual_context.value != 0 && actual_context.value == expected_context.value;
+  }
+  bool valid() const {
+    return SUCCEEDED(apartment_hr) &&
+           (apartment == APTTYPE_STA || apartment == APTTYPE_MAINSTA) &&
+           window_valid && window_thread == thread_id &&
+           window_process == ::GetCurrentProcessId() && win32_focus == window &&
+           focus_hr == S_OK && expected_manager_hr == S_OK && top_hr == S_OK &&
+           expected_top_hr == S_OK && SUCCEEDED(expected_top_context.hr) &&
+           expected_top_context.value == expected_context.value &&
+           manager_matches() && top_matches();
+  }
+};
+
+HostFocusSnapshot TraceHostFocus(const char* phase, TestHost* host,
+                                ITfContext* expected_context, HWND window,
+                                const HostFocusSnapshot* previous = nullptr,
+                                bool force = true) {
+  HostFocusSnapshot snapshot;
+  if (!g_trace_host_focus) return snapshot;
+  snapshot.thread_id = ::GetCurrentThreadId();
+  snapshot.apartment_hr = ::CoGetApartmentType(&snapshot.apartment,
+                                               &snapshot.apartment_qualifier);
+  snapshot.window = window;
+  snapshot.window_valid = ::IsWindow(window);
+  snapshot.window_thread = ::GetWindowThreadProcessId(window, &snapshot.window_process);
+  snapshot.win32_focus = ::GetFocus();
+  snapshot.win32_focus_valid = ::IsWindow(snapshot.win32_focus);
+  snapshot.win32_focus_thread = ::GetWindowThreadProcessId(snapshot.win32_focus, nullptr);
+  ITfDocumentMgr* actual_manager = nullptr;
+  ITfDocumentMgr* expected_manager = nullptr;
+  ITfContext* actual_context = nullptr;
+  ITfContext* expected_top = nullptr;
+  if (host != nullptr && host->thread_manager_for_test() != nullptr) {
+    snapshot.thread_focus_hr = host->thread_manager_for_test()->IsThreadFocus(
+        &snapshot.thread_has_focus);
+    snapshot.focus_hr = host->thread_manager_for_test()->GetFocus(&actual_manager);
+  }
+  if (expected_context != nullptr) {
+    snapshot.expected_manager_hr = expected_context->GetDocumentMgr(&expected_manager);
+  }
+  if (actual_manager != nullptr) snapshot.top_hr = actual_manager->GetTop(&actual_context);
+  if (expected_manager != nullptr) {
+    snapshot.expected_top_hr = expected_manager->GetTop(&expected_top);
+  }
+  snapshot.has_expected_top_context = expected_top != nullptr;
+  snapshot.expected_top_context = ReadCanonicalIdentity(expected_top);
+  if (expected_top != nullptr) expected_top->Release();
+  snapshot.has_focused_manager = actual_manager != nullptr;
+  snapshot.has_expected_manager = expected_manager != nullptr;
+  snapshot.has_top_context = actual_context != nullptr;
+  snapshot.actual_manager = ReadCanonicalIdentity(actual_manager);
+  snapshot.expected_manager = ReadCanonicalIdentity(expected_manager);
+  snapshot.actual_context = ReadCanonicalIdentity(actual_context);
+  snapshot.expected_context = ReadCanonicalIdentity(expected_context);
+  if (actual_context != nullptr) actual_context->Release();
+  if (expected_manager != nullptr) expected_manager->Release();
+  if (actual_manager != nullptr) actual_manager->Release();
+  if (force || previous == nullptr || snapshot.key() != previous->key()) {
+    std::cout << "  [host-focus] phase=" << phase
+              << " thread=" << snapshot.thread_id
+              << " apartment_hr=" << snapshot.apartment_hr
+              << " apartment=" << snapshot.apartment
+              << " qualifier=" << snapshot.apartment_qualifier
+              << " hwnd=" << snapshot.window << " is_window=" << snapshot.window_valid
+              << " hwnd_thread=" << snapshot.window_thread
+              << " hwnd_process=" << snapshot.window_process
+              << " win32_focus=" << snapshot.win32_focus
+              << " focus_is_window=" << snapshot.win32_focus_valid
+              << " focus_thread=" << snapshot.win32_focus_thread
+              << " win32_expected=" << (snapshot.window != nullptr &&
+                                          snapshot.win32_focus == snapshot.window)
+              << " tsf_thread_focus_hr=" << snapshot.thread_focus_hr
+              << " tsf_thread_has_focus=" << snapshot.thread_has_focus
+              << " get_focus_hr=" << snapshot.focus_hr
+              << " focused_dm_nonnull=" << snapshot.has_focused_manager
+              << " expected_dm_hr=" << snapshot.expected_manager_hr
+              << " expected_dm_nonnull=" << snapshot.has_expected_manager
+              << " top_hr=" << snapshot.top_hr
+              << " top_nonnull=" << snapshot.has_top_context
+              << " expected_top_hr=" << snapshot.expected_top_hr
+              << " expected_top_nonnull=" << snapshot.has_expected_top_context
+              << " expected_top_qi_hr=" << snapshot.expected_top_context.hr
+              << " expected_top_id=" << snapshot.expected_top_context.value
+              << " expected_top_matches=" << (SUCCEEDED(snapshot.expected_top_context.hr) &&
+                  SUCCEEDED(snapshot.expected_context.hr) && snapshot.expected_top_context.value != 0 &&
+                  snapshot.expected_top_context.value == snapshot.expected_context.value)
+              << " dm_id=" << snapshot.actual_manager.value
+              << "/" << snapshot.expected_manager.value
+              << " dm_qi_hr=" << snapshot.actual_manager.hr
+              << "/" << snapshot.expected_manager.hr
+              << " manager_matches=" << snapshot.manager_matches()
+              << " ctx_id=" << snapshot.actual_context.value
+              << "/" << snapshot.expected_context.value
+              << " ctx_qi_hr=" << snapshot.actual_context.hr
+              << "/" << snapshot.expected_context.hr
+              << " top_matches=" << snapshot.top_matches()
+              << " valid=" << snapshot.valid() << std::endl;
+  }
+  return snapshot;
+}
+
+// Positive prediction cases own this real focus window. A desktop activation can
+// clear focus while the engine starts asynchronously; waiting cannot restore it.
+// Never take focus from a foreign document/window or repair a changed context stack.
+bool RestorePredictionHostFocus(TestHost& host, ITfContext* context,
+                                const HostFocusSnapshot& before) {
+  // The owning Case retains its TestDocument until EndCase. A null/released target
+  // must never be repaired by creating a replacement context or focus window.
+  if (context == nullptr || host.thread_manager_for_test() == nullptr ||
+      before.thread_id != ::GetCurrentThreadId() || before.window == nullptr ||
+      before.window != epocanva::tsf::context::test::TestThreadFocusWindow()) {
+    return false;
+  }
+  const auto current = TraceHostFocus("restore-preflight", &host, context, before.window);
+  const bool sta = SUCCEEDED(current.apartment_hr) &&
+      (current.apartment == APTTYPE_STA || current.apartment == APTTYPE_MAINSTA);
+  const bool expected_stack = current.expected_top_hr == S_OK &&
+      SUCCEEDED(current.expected_top_context.hr) && current.expected_context.value != 0 &&
+      current.expected_top_context.value == current.expected_context.value &&
+      current.expected_context.value == before.expected_context.value &&
+      current.expected_manager.value == before.expected_manager.value;
+  const bool no_document = current.focus_hr == S_FALSE && !current.has_focused_manager;
+  const bool expected_document = current.focus_hr == S_OK &&
+      current.manager_matches() && current.top_matches();
+  if (!sta || !current.window_valid || current.window_thread != ::GetCurrentThreadId() ||
+      current.window_process != ::GetCurrentProcessId() || !expected_stack ||
+      (!no_document && !expected_document) ||
+      (current.win32_focus != nullptr && current.win32_focus != current.window)) {
+    std::cout << "  [host-focus-restore] refused foreign or invalid target\n";
+    return false;
+  }
+  // SetFocus returns the previous HWND, which can legitimately be null. Verify
+  // the actual Win32 focus instead of interpreting that return value as a BOOL.
+  ::SetFocus(current.window);
+  const auto after_window = TraceHostFocus("restore-after-Win32", &host, context, current.window);
+  if (after_window.win32_focus != current.window ||
+      (after_window.has_focused_manager && !after_window.manager_matches())) {
+    std::cout << "  [host-focus-restore] refused foreign window association\n";
+    return false;
+  }
+  ITfDocumentMgr* document = nullptr;
+  const HRESULT document_hr = context->GetDocumentMgr(&document);
+  const HRESULT focus_hr = document_hr == S_OK && document != nullptr
+      ? host.thread_manager_for_test()->SetFocus(document) : E_UNEXPECTED;
+  if (document != nullptr) document->Release();
+  const auto after = TraceHostFocus("restore-after-TSF", &host, context, current.window);
+  std::cout << "  [host-focus-restore] set_focus_hr=" << focus_hr
+            << " verified=" << after.valid() << std::endl;
+  return focus_hr == S_OK && after.valid();
+}
+
+// Deliberately exclude monotonically increasing poll counters (notably target
+// revalidations and selection reads) from the change key; print them with each transition.
+auto ReadinessTraceKey(const SeamCounters& counters) {
+  return std::tie(counters.engine_ready, counters.engine_state,
+                  counters.engine_attach_failures, counters.coordinator_bound,
+                  counters.gate, counters.permission, counters.coordinator_phase,
+                  counters.queue_pending, counters.queue_in_flight,
+                  counters.suggestion_pending, counters.suggestion_in_flight,
+                  counters.rebind_pending, counters.last_bind_status,
+                  counters.last_target_revalidation, counters.observer_awaiting_bind,
+                  counters.observer_published, counters.observer_last_drop,
+                  counters.observer_selection_pending, counters.observer_has_context,
+                  counters.observer_subscribed, counters.observer_selection_status,
+                  counters.admission_paused, counters.coordinator_closed);
+}
+
+void TraceReadinessCounters(const char* phase, const SeamCounters& counters,
+                            bool have_counters, ULONGLONG elapsed_ms) {
+  std::cout << "  [readiness-state] phase=" << phase << " elapsed_ms=" << elapsed_ms
+            << " have_counters=" << have_counters
+            << " engine_ready=" << counters.engine_ready
+            << " engine_state=" << counters.engine_state
+            << " engine_attach_failures=" << counters.engine_attach_failures
+            << " bound=" << counters.coordinator_bound
+            << " gate=" << counters.gate << " permission=" << counters.permission
+            << " coordinator_phase=" << counters.coordinator_phase
+            << " queue_pending=" << counters.queue_pending
+            << " queue_in_flight=" << counters.queue_in_flight
+            << " suggestion_pending=" << counters.suggestion_pending
+            << " suggestion_in_flight=" << counters.suggestion_in_flight
+            << " target_binds=" << counters.target_binds
+            << " rebind_requests=" << counters.rebind_requests
+            << " rebind_pending=" << counters.rebind_pending
+            << " target_revalidations=" << counters.target_revalidations
+            << " target_refusals=" << counters.target_refusals
+            << " target_status=" << counters.last_target_revalidation
+            << " bind_status=" << counters.last_bind_status
+            << " binds_refused=" << counters.binds_refused
+            << " binds_paused_retiring=" << counters.binds_paused_retiring
+            << " target_losses=" << counters.target_losses
+            << " observer_context=" << counters.observer_has_context
+            << " observer_subscribed=" << counters.observer_subscribed
+            << " observer_published=" << counters.observer_published
+            << " observer_awaiting_bind=" << counters.observer_awaiting_bind
+            << " observer_last_drop=" << counters.observer_last_drop
+            << " observer_selection_reads=" << counters.observer_selection_reads
+            << " observer_selection_refusals=" << counters.observer_selection_refusals
+            << " observer_selection_pending=" << counters.observer_selection_pending
+            << " observer_selection_status=" << counters.observer_selection_status
+            << " retiring_bindings=" << counters.retiring_bindings
+            << " admission_paused=" << counters.admission_paused
+            << " coordinator_closed=" << counters.coordinator_closed
+            << " engine_requests=" << counters.engine_requests
+            << " engine_results=" << counters.engine_results << std::endl;
+}
+
 bool ReadyToType(TestHost& host, ITfKeyEventSink* sink, ITfContext* context,
                  DWORD timeout_ms, SeamCounters* last_observed) {
   // In the host-owned model no ordinary key is ever eaten, so readiness is the product's
@@ -1270,17 +1580,55 @@ bool ReadyToType(TestHost& host, ITfKeyEventSink* sink, ITfContext* context,
   // work pending. The prediction call is kept only as a liveness probe.
   const ULONGLONG deadline = ::GetTickCount64() + timeout_ms;
   const UINT vk = static_cast<UINT>(LOBYTE(::VkKeyScanW(L'a')));
+  HostFocusSnapshot previous_focus;
+  SeamCounters previous_counters = {};
+  bool first_observation = true;
+  bool previous_have_counters = false;
+  unsigned focus_restores = 0;
   for (;;) {
     SeamCounters counters = {};
     const bool have_counters = QuerySeamForSink(sink, &counters);
     if (last_observed != nullptr && have_counters) {
       *last_observed = counters;
     }
+    HostFocusSnapshot focus_snapshot;
+    if (g_trace_host_focus) {
+      const bool changed = first_observation || have_counters != previous_have_counters ||
+                           ReadinessTraceKey(counters) != ReadinessTraceKey(previous_counters);
+      const char* phase = first_observation ? "ready-entry" : "ready-change";
+      focus_snapshot = TraceHostFocus(
+          phase, &host, context, epocanva::tsf::context::test::TestThreadFocusWindow(),
+          &previous_focus, changed);
+      if (changed || focus_snapshot.key() != previous_focus.key()) {
+        TraceReadinessCounters(phase, counters, have_counters,
+                               ::GetTickCount64() - (deadline - timeout_ms));
+      }
+      previous_focus = focus_snapshot;
+      previous_counters = counters;
+      previous_have_counters = have_counters;
+      first_observation = false;
+    }
+    if (g_maintain_prediction_focus && !focus_snapshot.valid()) {
+      if (::GetTickCount64() >= deadline || focus_restores >= 3 ||
+          !RestorePredictionHostFocus(host, context, focus_snapshot)) {
+        return false;
+      }
+      ++focus_restores;
+      // Only the product's real observer/selection/binding path may become ready.
+      PumpSlice(host, 20);
+      continue;
+    }
     if (have_counters && counters.engine_ready != 0 &&
         counters.coordinator_bound != 0 && counters.gate == 0 &&
         counters.permission == 0 && counters.coordinator_phase == 0 &&
         counters.queue_pending == 0 && counters.queue_in_flight == 0 &&
         counters.suggestion_pending == 0 && counters.suggestion_in_flight == 0) {
+      if (g_trace_host_focus) {
+        TraceHostFocus("ready-success", &host, context,
+                       epocanva::tsf::context::test::TestThreadFocusWindow());
+        TraceReadinessCounters("ready-success", counters, have_counters,
+                               ::GetTickCount64() - (deadline - timeout_ms));
+      }
       return true;
     }
     std::array<std::uint8_t, 256> state = {};
@@ -1293,6 +1641,12 @@ bool ReadyToType(TestHost& host, ITfKeyEventSink* sink, ITfContext* context,
       // leaving only "not ready"; every branch is product state, no keystroke text is logged.
       SeamCounters timeout_counters = {};
       const bool timeout_counters_ok = QuerySeamForSink(sink, &timeout_counters);
+      if (g_trace_host_focus) {
+        TraceHostFocus("ready-timeout", &host, context,
+                       epocanva::tsf::context::test::TestThreadFocusWindow());
+        TraceReadinessCounters("ready-timeout", timeout_counters, timeout_counters_ok,
+                               ::GetTickCount64() - (deadline - timeout_ms));
+      }
       std::cout << "  [readiness-timeout] elapsed_ms=" << timeout_ms
                 << " have_counters=" << (timeout_counters_ok ? 1 : 0)
                 << " last_probe_eaten=" << (probe ? 1 : 0) << std::endl;
@@ -1478,11 +1832,18 @@ bool BeginCase(Case* test_case, const std::filesystem::path& stage,
     return false;
   }
   test_case->doc = test_case->host->CreateDocument(options, &test_case->error);
+  TraceHostFocus("after-CreateDocument", test_case->host,
+                 test_case->doc != nullptr ? test_case->doc->context() : nullptr,
+                 epocanva::tsf::context::test::TestThreadFocusWindow());
   if (test_case->doc == nullptr) {
     std::cout << "  document: " << test_case->error << "\n";
     return false;
   }
-  if (!epocanva::tsf::context::test::EnsureTestThreadFocus(&test_case->error)) {
+  const bool thread_focus_ok =
+      epocanva::tsf::context::test::EnsureTestThreadFocus(&test_case->error);
+  TraceHostFocus("after-EnsureTestThreadFocus", test_case->host, test_case->doc->context(),
+                 epocanva::tsf::context::test::TestThreadFocusWindow());
+  if (!thread_focus_ok) {
     std::cout << "  focus: " << test_case->error << "\n";
     return false;
   }
@@ -1491,18 +1852,34 @@ bool BeginCase(Case* test_case, const std::filesystem::path& stage,
   const auto associate_hr = test_case->host->thread_manager_for_test()->AssociateFocus(
       test_case->focus_window, test_case->doc->document_manager_for_test(),
       &test_case->previous_association);
+  if (g_trace_host_focus) {
+    const auto previous = ReadCanonicalIdentity(test_case->previous_association);
+    std::cout << "  [focus-association] phase=begin hr=" << associate_hr
+              << " previous_nonnull=" << (test_case->previous_association != nullptr)
+              << " previous_qi_hr=" << previous.hr
+              << " previous_id=" << previous.value << std::endl;
+  }
+  TraceHostFocus("after-AssociateFocus", test_case->host, test_case->doc->context(),
+                 test_case->focus_window);
   if (FAILED(associate_hr)) return false;
   test_case->focus_associated = true;
   // WM_SETFOCUS can be processed after asynchronous engine startup. Associate the real
   // window with this document so TSF does not switch to its implicit empty document.
-  if (!SetThreadFocus(*test_case->host, test_case->doc, &focus, &test_case->error)) {
+  const bool set_focus_ok =
+      SetThreadFocus(*test_case->host, test_case->doc, &focus, &test_case->error);
+  TraceHostFocus("after-SetThreadFocus", test_case->host, test_case->doc->context(),
+                 test_case->focus_window);
+  if (!set_focus_ok) {
     std::cout << "  tsf focus: " << test_case->error << "\n";
     return false;
   }
   std::wstring activate_why;
   CrashPhase("begin-case: activating the product");
-  if (!ActivateProduct(&test_case->product, test_case->host->thread_manager_for_test(),
-                       stage, &activate_why)) {
+  const bool activated = ActivateProduct(&test_case->product,
+      test_case->host->thread_manager_for_test(), stage, &activate_why);
+  TraceHostFocus("after-ActivateProduct", test_case->host, test_case->doc->context(),
+                 test_case->focus_window);
+  if (!activated) {
     std::cout << "  activate: "
               << epocanva::product::WideToUtf8(activate_why) << "\n";
     if (why != nullptr) {
@@ -1511,30 +1888,67 @@ bool BeginCase(Case* test_case, const std::filesystem::path& stage,
     return false;
   }
   test_case->seam = LoadSeam(test_case->product);
+  TraceHostFocus("after-LoadSeam", test_case->host, test_case->doc->context(),
+                 test_case->focus_window);
   return true;
 }
 
 void EndCase(Case* test_case) {
+  TestHost* const observed_host = test_case->host;
+  ObserveRomaji(observed_host, "EndCase-begin");
   if (test_case->host != nullptr) {
     if (test_case->focus_associated) {
       ITfDocumentMgr* replaced = nullptr;
       const auto hr = test_case->host->thread_manager_for_test()->AssociateFocus(
           test_case->focus_window, test_case->previous_association, &replaced);
+      if (g_trace_host_focus) {
+        const auto replaced_id = ReadCanonicalIdentity(replaced);
+        const auto case_id = ReadCanonicalIdentity(test_case->doc != nullptr
+            ? test_case->doc->document_manager_for_test() : nullptr);
+        LocalCheck(SUCCEEDED(replaced_id.hr) && SUCCEEDED(case_id.hr) &&
+                       replaced_id.value != 0 && replaced_id.value == case_id.value,
+                   "restored association belonged to this case's canonical document");
+        std::cout << "  [focus-association] phase=restore hr=" << hr
+                  << " replaced_nonnull=" << (replaced != nullptr)
+                  << " replaced_qi_hr=" << replaced_id.hr
+                  << " replaced_id=" << replaced_id.value
+                  << " case_qi_hr=" << case_id.hr << " case_id=" << case_id.value
+                  << " replaced_is_case_dm=" << (SUCCEEDED(replaced_id.hr) &&
+                      SUCCEEDED(case_id.hr) && replaced_id.value != 0 &&
+                      replaced_id.value == case_id.value) << std::endl;
+      }
+      TraceHostFocus("after-restore-AssociateFocus", test_case->host,
+                     test_case->doc != nullptr ? test_case->doc->context() : nullptr,
+                     test_case->focus_window);
       LocalCheck(SUCCEEDED(hr), "host focus association restored");
       if (replaced) replaced->Release();
       if (test_case->previous_association) test_case->previous_association->Release();
       test_case->previous_association = nullptr;
       test_case->focus_associated = false;
+      ObserveRomaji(observed_host, "EndCase-after-restore-AssociateFocus");
     }
     CrashPhase("end-case: deactivating and releasing the product interfaces");
+    TraceHostFocus("before-Deactivate", test_case->host,
+                   test_case->doc != nullptr ? test_case->doc->context() : nullptr,
+                   test_case->focus_window);
+    ObserveRomaji(observed_host, "EndCase-before-Deactivate");
     ReleaseProduct(&test_case->product, true);
+    ObserveRomaji(observed_host, "EndCase-after-Deactivate");
+    TraceHostFocus("after-Deactivate-and-release", test_case->host,
+                   test_case->doc != nullptr ? test_case->doc->context() : nullptr,
+                   test_case->focus_window);
     // TSF-owned objects implemented by the DLL (queued edit sessions, composition sinks,
     // candidate elements) are released when the documents are popped, so the host must go
     // first. Only then may the module be freed, and only when it agrees.
     CrashPhase("end-case: tearing down the controlled host");
+    TraceHostFocus("before-host-teardown", test_case->host,
+                   test_case->doc != nullptr ? test_case->doc->context() : nullptr,
+                   test_case->focus_window);
+    ObserveRomaji(observed_host, "EndCase-before-host-release");
     delete test_case->host;
     test_case->host = nullptr;
     test_case->doc = nullptr;
+    TraceHostFocus("after-host-teardown", nullptr, nullptr, test_case->focus_window);
     CrashPhase("end-case: waiting for the module to become unloadable");
     if (!FreeProductModule(&test_case->product, 60000, "end-case") &&
         test_case->product.module != nullptr) {
@@ -1564,6 +1978,7 @@ void EndCase(Case* test_case) {
                 << " candidate_sink=" << kinds[5] << std::endl;
     }
   }
+  ObserveRomaji(observed_host, "EndCase-complete");
 }
 
 struct Paths {
@@ -2550,7 +2965,14 @@ std::size_t FindCandidateByText(const ProductSeam& seam, const SeamCounters& cou
 
 void PrintCandidateTexts(const ProductSeam& seam, const SeamCounters& counters,
                          const char* label) {
-  std::cout << "  [" << label << "] candidates=" << counters.candidate_items << std::endl;
+  unsigned long long context_id = 0, generation = 0;
+  long long caret_utf16 = -1;
+  const int identity_status = seam.candidate_identity != nullptr
+      ? seam.candidate_identity(&context_id, &generation, &caret_utf16) : -1;
+  std::cout << "  [" << label << "] candidates=" << counters.candidate_items
+            << " version=" << counters.candidate_version << " identity_status=" << identity_status
+            << " context_id=" << context_id << " generation=" << generation
+            << " caret_utf16_code_units=" << caret_utf16 << std::endl;
   for (std::size_t index = 0; index < counters.candidate_items; ++index) {
     const std::wstring text = ReadCandidateText(seam, static_cast<unsigned>(index));
     std::cout << "    [" << index << "] kind=" << seam.kind(static_cast<unsigned>(index))
@@ -2711,13 +3133,1081 @@ bool RunNextWordWordOnlyCase(const std::filesystem::path& stage,
   return ok;
 }
 
+// A real same-STA window with its own document/context makes the original
+// context unfocused without popping it or synthesizing TSF notifications.
+class PredictionFocusExcursion {
+ public:
+  explicit PredictionFocusExcursion(Case& test_case) : test_case_(test_case) {}
+  ~PredictionFocusExcursion() {
+    if (window_ != nullptr) {
+      ITfDocumentMgr* replaced = nullptr;
+      const HRESULT hr = test_case_.host->thread_manager_for_test()->AssociateFocus(
+          window_, previous_, &replaced);
+      LocalCheck(hr == S_OK && ReadCanonicalIdentity(replaced).value ==
+                     ReadCanonicalIdentity(foreign_).value,
+                 "focus excursion: original foreign window association restored");
+      if (replaced != nullptr) replaced->Release();
+      if (::GetFocus() == window_) ::SetFocus(test_case_.focus_window);
+      ::DestroyWindow(window_);
+    }
+    if (previous_ != nullptr) previous_->Release();
+    if (foreign_ != nullptr) foreign_->Release();
+  }
+
+  bool Leave() {
+    auto* manager = test_case_.host->thread_manager_for_test();
+    TestDocumentOptions options;
+    // This real foreign store withholds selection reads. Its context is valid, but
+    // cannot publish a candidate target or be mistaken for the original document.
+    options.refuse_selection_reads = true;
+    std::string error;
+    foreign_document_ = test_case_.host->CreateDocument(options, &error);
+    if (foreign_document_ == nullptr) return false;
+    foreign_ = foreign_document_->document_manager_for_test();
+    foreign_->AddRef();
+    window_ = ::CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"EpoCanva focus excursion",
+        WS_POPUP | WS_VISIBLE, -32000, -32000, 2, 2, nullptr, nullptr,
+        ::GetModuleHandleW(nullptr), nullptr);
+    DWORD process = 0;
+    const DWORD thread = ::GetWindowThreadProcessId(window_, &process);
+    if (!::IsWindow(window_) || thread != ::GetCurrentThreadId() ||
+        process != ::GetCurrentProcessId() ||
+        manager->AssociateFocus(window_, foreign_, &previous_) != S_OK) return false;
+    ::SetFocus(window_);
+    const auto deadline = ::GetTickCount64() + 1000;
+    do {
+      PumpSlice(*test_case_.host, 10);
+      const auto snapshot = TraceHostFocus("diagnostic-focus-excursion", test_case_.host,
+          test_case_.doc->context(), test_case_.focus_window);
+      const auto foreign_identity = ReadCanonicalIdentity(foreign_);
+      const auto foreign_context = ReadCanonicalIdentity(foreign_document_->context());
+      if (::IsWindow(window_) && ::GetFocus() == window_ &&
+          thread == ::GetCurrentThreadId() && process == ::GetCurrentProcessId() &&
+          snapshot.focus_hr == S_OK && snapshot.actual_manager.value == foreign_identity.value &&
+          snapshot.top_hr == S_OK && snapshot.actual_context.value == foreign_context.value &&
+          !snapshot.top_matches() && !snapshot.manager_matches() && snapshot.expected_top_hr == S_OK &&
+          snapshot.expected_top_context.value == snapshot.expected_context.value) {
+        return true;
+      }
+    } while (::GetTickCount64() < deadline);
+    return false;
+  }
+
+  bool Return() {
+    ::SetFocus(test_case_.focus_window);
+    const auto deadline = ::GetTickCount64() + 1000;
+    do {
+      PumpSlice(*test_case_.host, 10);
+      const auto snapshot = TraceHostFocus("diagnostic-focus-return", test_case_.host,
+          test_case_.doc->context(), test_case_.focus_window);
+      if (snapshot.valid()) return true;
+      if (snapshot.focus_hr == S_FALSE && !snapshot.has_focused_manager &&
+          RestorePredictionHostFocus(*test_case_.host, test_case_.doc->context(), snapshot)) {
+        return true;
+      }
+    } while (::GetTickCount64() < deadline);
+    return false;
+  }
+
+  TestDocument* foreign_document() const { return foreign_document_; }
+
+  bool ForeignOwnsFocus() const {
+    ITfDocumentMgr* manager = nullptr;
+    ITfContext* context = nullptr;
+    const HRESULT focus_hr = test_case_.host->thread_manager_for_test()->GetFocus(&manager);
+    const HRESULT top_hr = manager != nullptr ? manager->GetTop(&context) : E_POINTER;
+    const bool matches = ::GetFocus() == window_ && focus_hr == S_OK && top_hr == S_OK &&
+        ReadCanonicalIdentity(manager).value == ReadCanonicalIdentity(foreign_).value &&
+        foreign_document_ != nullptr && ReadCanonicalIdentity(context).value ==
+            ReadCanonicalIdentity(foreign_document_->context()).value;
+    if (context != nullptr) context->Release();
+    if (manager != nullptr) manager->Release();
+    return matches;
+  }
+
+ private:
+  Case& test_case_;
+  HWND window_ = nullptr;
+  ITfDocumentMgr* foreign_ = nullptr;
+  ITfDocumentMgr* previous_ = nullptr;
+  TestDocument* foreign_document_ = nullptr;  // owned by the case's TestHost
+};
+
+struct CapturedCandidateSelection {
+  unsigned long long version = 0;
+  unsigned long long context_id = 0;
+  unsigned long long generation = 0;
+  int page_index = -1;
+  long long caret_utf16 = -1;
+};
+
+bool CaptureCandidateSelection(const ProductSeam& seam, const SeamCounters& counters,
+                                CapturedCandidateSelection* selection,
+                                bool allow_literal = false) {
+  if (!counters.candidate_menu_open || counters.candidate_items == 0 ||
+      seam.candidate_identity == nullptr || seam.replay_selection == nullptr) return false;
+  selection->version = counters.candidate_version;
+  if (seam.candidate_identity(&selection->context_id, &selection->generation,
+                              &selection->caret_utf16) != 0) return false;
+  for (unsigned index = 0; index < counters.candidate_items; ++index) {
+    if (seam.kind(index) > 0) {
+      selection->page_index = static_cast<int>(index);
+      return selection->context_id != 0 && selection->generation != 0;
+    }
+  }
+  if (allow_literal && seam.kind(0) == 0) {
+    selection->page_index = 0;
+    return selection->context_id != 0 && selection->generation != 0;
+  }
+  return false;
+}
+
+bool CheckStaleCandidateRefused(Case& test_case, const CapturedCandidateSelection& selection,
+                                const std::wstring& host_before, const std::string& label) {
+  SeamCounters before = {}, after = {};
+  const bool queried = test_case.seam.query(&before) == 0;
+  const int delivered = test_case.seam.replay_selection(selection.version, selection.context_id,
+      selection.generation, selection.page_index, selection.caret_utf16);
+  const bool observed = test_case.seam.query(&after) == 0;
+  const bool refused = queried && delivered == 0 && observed &&
+      after.candidate_stale == before.candidate_stale + 1 &&
+      after.replacement_refused == before.replacement_refused + 1 &&
+      after.replacement_attempts == before.replacement_attempts &&
+      after.replacement_applied == before.replacement_applied &&
+      after.edits_applied == before.edits_applied;
+  LocalCheck(refused, label);
+  for (int tick = 0; tick < 10; ++tick) PumpSlice(*test_case.host, 10);
+  const bool settled = test_case.seam.query(&after) == 0 &&
+      after.replacement_attempts == before.replacement_attempts &&
+      after.replacement_applied == before.replacement_applied &&
+      after.edits_applied == before.edits_applied &&
+      test_case.doc->text_utf16() == host_before;
+  LocalCheck(settled, label + ": no immediate or delayed edit");
+  std::cout << "  [stale-selection] phase=" << label << " delivered=" << delivered
+            << " version=" << selection.version << " context_id=" << selection.context_id
+            << " generation=" << selection.generation << " index=" << selection.page_index
+            << " caret_utf16_code_units=" << selection.caret_utf16
+            << " stale=" << before.candidate_stale << "/" << after.candidate_stale
+            << " refused=" << before.replacement_refused << "/" << after.replacement_refused
+            << " attempts=" << before.replacement_attempts << "/" << after.replacement_attempts
+            << " applied=" << before.replacement_applied << "/" << after.replacement_applied
+            << std::endl;
+  return refused && settled;
+}
+
+bool CheckPredictionFocusLoss(Case& test_case, SeamCounters* counters,
+                              const std::string& label, bool startup) {
+  const int failures_before = g_failures;
+  const bool menu_ready = startup || WaitForStableMenu(*test_case.host, test_case.seam, counters, 8000);
+  const bool queried = test_case.seam.query(counters) == 0;
+  const auto before = *counters;
+  CapturedCandidateSelection old_selection;
+  const bool old_menu = startup || (menu_ready && before.coordinator_bound != 0 &&
+      CaptureCandidateSelection(test_case.seam, before, &old_selection));
+  LocalCheck(queried && (startup ? before.engine_ready == 0 : old_menu),
+             label + ": focus excursion begins in the required engine lifecycle phase");
+  if (!queried || !old_menu || (startup && before.engine_ready != 0)) return false;
+  const auto host_before = test_case.doc->text_utf16();
+  PredictionFocusExcursion excursion(test_case);
+  const bool left = excursion.Leave();
+  LocalCheck(left, label + ": real window focus moved to a foreign document manager");
+  if (!left) return false;
+  const auto lost = TraceHostFocus("diagnostic-real-focus-loss", test_case.host,
+      test_case.doc->context(), test_case.focus_window);
+  LocalCheck(!RestorePredictionHostFocus(*test_case.host, test_case.doc->context(), lost),
+             label + ": recovery refuses a foreign window and document manager");
+  const auto deadline = ::GetTickCount64() + (startup ? kEngineReadinessBudgetMs : 5000);
+  bool dropped = false;
+  do {
+    PumpSlice(*test_case.host, 20);
+    dropped = test_case.seam.query(counters) == 0 && counters->engine_ready != 0 &&
+        counters->coordinator_bound == 0 && counters->observer_published == 0 &&
+        counters->candidate_menu_open == 0;
+  } while (!dropped && ::GetTickCount64() < deadline);
+  const auto after_loss = TraceHostFocus(startup ? "startup-focus-lost" : "bound-focus-lost",
+      test_case.host, test_case.doc->context(), test_case.focus_window);
+  dropped = dropped && !after_loss.manager_matches() &&
+      after_loss.expected_top_hr == S_OK &&
+      after_loss.expected_top_context.value == after_loss.expected_context.value;
+  TraceReadinessCounters(startup ? "startup-focus-lost" : "bound-focus-lost",
+                         *counters, true, 0);
+  LocalCheck(dropped, label + ": unfocused original context has no binding or menu");
+  BOOL eaten = FALSE;
+  const UINT vk = static_cast<UINT>(LOBYTE(::VkKeyScanW(L'a')));
+  const HRESULT key_hr = test_case.product.sink->OnTestKeyDown(
+      test_case.doc->context(), vk, KeyLparam(vk, true, false), &eaten);
+  LocalCheck(key_hr == S_OK && eaten == FALSE,
+             label + ": unfocused original context refuses target input");
+  if (!startup) {
+    CheckStaleCandidateRefused(test_case, old_selection, host_before,
+                               label + ": old candidate selection is refused while unfocused");
+  }
+  LocalCheck(test_case.doc->text_utf16() == host_before,
+             label + ": focus loss left synthetic host text unchanged");
+  const bool returned = excursion.Return();
+  LocalCheck(returned, label + ": associated original HWND restored the original TSF identities");
+  const bool ready = dropped && returned && ReadyToType(*test_case.host, test_case.product.sink,
+      test_case.doc->context(), kEngineReadinessBudgetMs, counters);
+  LocalCheck(ready && (startup || counters->target_binds > before.target_binds),
+             label + ": product observer and coordinator rebound the original context");
+  if (!startup && ready) {
+    CheckStaleCandidateRefused(test_case, old_selection, host_before,
+                               label + ": old candidate version stays invalid after focus return");
+    CapturedCandidateSelection current_selection;
+    const bool new_menu = WaitForStableMenu(*test_case.host, test_case.seam, counters, 8000) &&
+        CaptureCandidateSelection(test_case.seam, *counters, &current_selection);
+    const bool new_generation = new_menu && current_selection.context_id == old_selection.context_id &&
+        current_selection.generation > old_selection.generation &&
+        current_selection.version > old_selection.version;
+    LocalCheck(new_generation, label + ": original context has a new valid generation and menu version");
+    if (new_generation) {
+      std::cout << "  [binding-generation] context_id=" << current_selection.context_id
+                << " old=" << old_selection.generation << " current=" << current_selection.generation
+                << " old_version=" << old_selection.version << " current_version=" << current_selection.version
+                << std::endl;
+      auto stale_version = current_selection;
+      stale_version.version = old_selection.version;
+      CheckStaleCandidateRefused(test_case, stale_version, host_before,
+                                 label + ": old menu version alone is refused");
+      auto stale_generation = current_selection;
+      stale_generation.generation = old_selection.generation;
+      CheckStaleCandidateRefused(test_case, stale_generation, host_before,
+                                 label + ": old generation alone is refused");
+      // The validated refusal dismisses the current UI. Real selection notifications
+      // request fresh host context and candidates; no callback or counter is fabricated.
+      const TfClientId client = test_case.host->client_id();
+      const HRESULT away = test_case.doc->SetSelectionForTest(client, 0);
+      PumpSlice(*test_case.host, 20);
+      const HRESULT back = test_case.doc->SetSelectionForTest(
+          client, static_cast<LONG>(current_selection.caret_utf16));
+      const bool refreshed = current_selection.caret_utf16 > 0 && SUCCEEDED(away) && SUCCEEDED(back) &&
+          test_case.doc->selection_start_utf16() == current_selection.caret_utf16 &&
+          test_case.doc->selection_end_utf16() == current_selection.caret_utf16 &&
+          WaitForStableMenu(*test_case.host, test_case.seam, counters, 8000,
+                            current_selection.version);
+      LocalCheck(refreshed, label + ": real caret notifications refresh the menu");
+    }
+  }
+  for (int tick = 0; tick < 10; ++tick) PumpSlice(*test_case.host, 10);
+  LocalCheck(test_case.doc->text_utf16() == host_before,
+             label + ": stale work cannot change host text after focus return");
+  return ready && g_failures == failures_before;
+}
+
+// Plain C layout of the dedicated read-only export in product_test_seam.h.
+struct RomajiBindingState {
+  unsigned long long context_id;
+  unsigned long long generation;
+  unsigned long long work_id;
+  unsigned long long work_generation;
+  unsigned long long candidate_snapshots;
+  unsigned long long engine_results_taken;
+  int bound;
+};
+using RomajiBindingQueryFn = int (*)(RomajiBindingState*);
+
+// FIX-248D1: callback receipt order is not source occurrence order. In particular,
+// this independent TSF sink has no ordering contract with the product Observer.
+// Callbacks only append scalars; querying the seam there could reenter its mutex.
+class RomajiEventTrace final : public ITfThreadMgrEventSink, public ITfThreadFocusSink {
+ public:
+  RomajiEventTrace(const Case& test_case, RomajiBindingQueryFn binding_query)
+      : test_case_(test_case), binding_query_(binding_query),
+        manager_(test_case.host->thread_manager_for_test()), window_(test_case.focus_window) {
+    ::QueryPerformanceFrequency(&frequency_);
+    LocalCheck(g_romaji_trace_hook.owner == nullptr && window_trace_ == nullptr &&
+                   ::GetWindowThreadProcessId(window_, nullptr) == ::GetCurrentThreadId(),
+               "romaji trace: observation is confined to the owned test STA and HWND");
+    g_romaji_trace_hook = {test_case.host, this, [](void* owner, const char* boundary) {
+      static_cast<RomajiEventTrace*>(owner)->Boundary(boundary);
+    }};
+    ITfSource* source = nullptr;
+    const HRESULT source_hr = manager_->QueryInterface(IID_ITfSource,
+        reinterpret_cast<void**>(&source));
+    HRESULT thread_hr = source_hr, focus_hr = source_hr;
+    if (SUCCEEDED(source_hr) && source != nullptr) {
+      thread_hr = source->AdviseSink(IID_ITfThreadMgrEventSink,
+          static_cast<ITfThreadMgrEventSink*>(this), &thread_cookie_);
+      focus_hr = source->AdviseSink(IID_ITfThreadFocusSink,
+          static_cast<ITfThreadFocusSink*>(this), &focus_cookie_);
+      source->Release();
+    }
+    LocalCheck(SUCCEEDED(thread_hr) && SUCCEEDED(focus_hr),
+               "romaji trace: real TSF document and thread focus sinks advised");
+    Append("advise-thread-manager", thread_hr);
+    Append("advise-thread-focus", focus_hr);
+    ::SetLastError(ERROR_SUCCESS);
+    previous_proc_ = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(window_, GWLP_WNDPROC,
+        reinterpret_cast<LONG_PTR>(&WindowProc)));
+    const DWORD subclass_error = ::GetLastError();
+    if (previous_proc_ != nullptr) {
+      window_trace_ = this;
+      AddRef();  // The installed WndProc must remain valid even if detaching fails.
+    }
+    LocalCheck(previous_proc_ != nullptr, "romaji trace: owned HWND focus observation attached");
+    Append("attach-window-proc", static_cast<long long>(subclass_error));
+    Sample("trace-start-after-BeginCase", true);
+  }
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+    if (out == nullptr) return E_POINTER;
+    *out = nullptr;
+    if (iid == IID_IUnknown || iid == IID_ITfThreadMgrEventSink) {
+      *out = static_cast<ITfThreadMgrEventSink*>(this);
+    } else if (iid == IID_ITfThreadFocusSink) {
+      *out = static_cast<ITfThreadFocusSink*>(this);
+    } else {
+      return E_NOINTERFACE;
+    }
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG remaining = --references_;
+    if (remaining == 0) delete this;
+    return remaining;
+  }
+  HRESULT STDMETHODCALLTYPE OnInitDocumentMgr(ITfDocumentMgr* manager) override {
+    Notification("tsf-OnInitDocumentMgr", manager); return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnUninitDocumentMgr(ITfDocumentMgr* manager) override {
+    Notification("tsf-OnUninitDocumentMgr", manager); return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr* current, ITfDocumentMgr* previous) override {
+    Notification("tsf-OnSetFocus", current, previous); return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext* context) override {
+    Notification("tsf-OnPushContext", nullptr, nullptr, context); return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext* context) override {
+    Notification("tsf-OnPopContext", nullptr, nullptr, context); return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnSetThreadFocus() override {
+    Append("tsf-OnSetThreadFocus"); return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnKillThreadFocus() override {
+    Append("tsf-OnKillThreadFocus"); return S_OK;
+  }
+
+  void SetPhase(const char* phase) {
+    phase_ = phase;
+    Sample("phase-begin", true);
+  }
+
+  void Sample(const char* boundary, bool force = false) {
+    if (!sampling_) { Append(boundary); return; }
+    const long long begin_qpc = Clock();
+    State state;
+    ITfDocumentMgr* manager = nullptr;
+    ITfContext* context = nullptr;
+    state.focus_hr = manager_->GetFocus(&manager);
+    state.top_hr = manager != nullptr ? manager->GetTop(&context) : E_POINTER;
+    state.manager = ReadCanonicalIdentity(manager);
+    state.context = ReadCanonicalIdentity(context);
+    if (context != nullptr) context->Release();
+    if (manager != nullptr) manager->Release();
+    state.counters_status = test_case_.seam.query != nullptr
+        ? test_case_.seam.query(&state.counters) : -1;
+    state.binding_status = binding_query_ != nullptr ? binding_query_(&state.binding) : -1;
+    state.candidate_status = test_case_.seam.candidate_identity != nullptr
+        ? test_case_.seam.candidate_identity(&state.candidate_context,
+            &state.candidate_generation, &state.candidate_caret_utf16) : -1;
+    state.focus = ::GetFocus();
+    // Poll counters are excluded: only lifecycle, binding, host/work and candidate
+    // transitions consume trace storage. Each snapshot has its own read interval.
+    if (force || !SameState(state, state_)) {
+      state_ = state;
+      state_begin_qpc_ = begin_qpc;
+      state_end_qpc_ = Clock();
+      state_sequence_ = sequence_ + 1;
+      Append(boundary, 0, true);
+    }
+  }
+
+  void Stop() {
+    if (!sampling_) return;
+    sampling_ = false;
+    ITfSource* source = nullptr;
+    const HRESULT source_hr = manager_->QueryInterface(IID_ITfSource,
+        reinterpret_cast<void**>(&source));
+    if (SUCCEEDED(source_hr) && source != nullptr) {
+      for (DWORD* cookie : {&thread_cookie_, &focus_cookie_}) {
+        if (*cookie != TF_INVALID_COOKIE) {
+          const HRESULT hr = source->UnadviseSink(*cookie);
+          Append("unadvise-sink", hr);
+          LocalCheck(SUCCEEDED(hr), "romaji trace: test TSF sink detached before host release");
+          *cookie = TF_INVALID_COOKIE;
+        }
+      }
+      source->Release();
+    } else {
+      Append("unadvise-source-unavailable", source_hr);
+      LocalCheck(false, "romaji trace: live host source available for detaching");
+    }
+    manager_ = nullptr;
+    if (previous_proc_ != nullptr) {
+      const auto installed = reinterpret_cast<WNDPROC>(::GetWindowLongPtrW(window_, GWLP_WNDPROC));
+      const bool restored = installed == &WindowProc &&
+          ::SetWindowLongPtrW(window_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(previous_proc_)) != 0;
+      Append("detach-window-proc", restored ? 0 : -1);
+      LocalCheck(restored, "romaji trace: original HWND procedure restored");
+      if (restored) { window_trace_ = nullptr; previous_proc_ = nullptr; Release(); }
+    }
+  }
+
+  void Dump(const char* reason) const {
+    const auto retained = (std::min)(sequence_, static_cast<unsigned long long>(entries_.size()));
+    std::cout << "  [romaji-trace-begin] reason=" << reason << " capacity=" << entries_.size()
+              << " total=" << sequence_ << " retained=" << retained
+              << " overwritten=" << sequence_ - retained << " qpc_frequency_hz=" << frequency_.QuadPart
+              << " order=record-receipt-only source_occurrence_qpc=unavailable"
+              << " callback_state=cached-sample independent_sinks_order=unknown"
+              << " coverage_start=after-BeginCase observer_events=snapshot-delta-only\n";
+    for (unsigned long long sequence = sequence_ - retained + 1; sequence <= sequence_; ++sequence) {
+      const Entry& event = entries_[(sequence - 1) % entries_.size()];
+      const State& state = event.state;
+      const SeamCounters& counters = state.counters;
+      std::cout << "  [romaji-event] receipt_seq=" << event.sequence << " received_qpc=" << event.qpc
+                << " phase=" << event.phase << " source=" << event.source
+                << " detail=" << event.detail << " thread=" << event.thread << " hwnd=" << window_
+                << " win32_focus_at_receipt=" << event.focus << " other_hwnd=" << event.other_window
+                << " notification_dm=" << event.manager.value << " notification_dm_hr=" << event.manager.hr
+                << " notification_previous_dm=" << event.previous_manager.value
+                << " notification_previous_dm_hr=" << event.previous_manager.hr
+                << " notification_context=" << event.context.value
+                << " notification_context_hr=" << event.context.hr
+                << " notification_top_hr=" << event.top_hr
+                << " state_kind=" << (event.is_sample ? "sample" : "cached")
+                << " state_seq=" << event.state_sequence
+                << " sample_begin_qpc=" << event.state_begin_qpc << " sample_end_qpc=" << event.state_end_qpc
+                << " sample_win32_focus=" << state.focus << " get_focus_hr=" << state.focus_hr
+                << " dm=" << state.manager.value << " dm_hr=" << state.manager.hr
+                << " context=" << state.context.value << " context_hr=" << state.context.hr
+                << " get_top_hr=" << state.top_hr << " counters_status=" << state.counters_status
+                << " binding_status=" << state.binding_status << " bound=" << state.binding.bound
+                << " generation_available=" << (state.binding_status == 0 && state.binding.bound != 0)
+                << " context_id=" << state.binding.context_id << " generation=" << state.binding.generation
+                << " binding_invalidations=" << counters.binding_invalidations
+                << " binding_last_loss_reason=" << counters.binding_last_loss_reason
+                << " observer_last_drop=" << counters.observer_last_drop << " target_losses=" << counters.target_losses
+                << " observer_published=" << counters.observer_published << " rebind_pending=" << counters.rebind_pending
+                << " host_revision=" << counters.host_context_revision
+                << " submitted_revision=" << counters.host_context_submitted_revision
+                << " host_owed=" << counters.host_context_owed << " host_in_flight=" << counters.host_context_in_flight
+                << " work_id=" << state.binding.work_id << " work_generation=" << state.binding.work_generation
+                << " work_kind=" << counters.work_kind << " work_outcome=" << counters.work_outcome
+                << " candidate_version=" << counters.candidate_version << " candidate_items=" << counters.candidate_items
+                << " candidate_status=" << state.candidate_status << " candidate_context_id=" << state.candidate_context
+                << " candidate_generation=" << state.candidate_generation
+                << " candidate_caret_utf16_code_units=" << state.candidate_caret_utf16
+                << " token_utf16_code_units=" << counters.host_token_units
+                << " input_utf16_code_units=" << counters.candidate_input_units << '\n';
+    }
+    std::cout << "  [romaji-trace-end] reason=" << reason << std::endl;
+  }
+
+  void Finish() {
+    Stop();
+    if (g_romaji_trace_hook.owner == this) g_romaji_trace_hook = {};
+    if (!dumped_cleanup_) Dump("diagnostic-scope-exit");
+  }
+
+ private:
+  struct State {
+    HWND focus = nullptr;
+    HRESULT focus_hr = E_PENDING, top_hr = E_PENDING;
+    CanonicalIdentity manager, context;
+    SeamCounters counters = {};
+    RomajiBindingState binding = {};
+    int counters_status = -1, binding_status = -1, candidate_status = -1;
+    unsigned long long candidate_context = 0, candidate_generation = 0;
+    long long candidate_caret_utf16 = -1;
+  };
+  static bool SameState(const State& current, const State& previous) {
+    const auto key = [](const State& state) {
+    const auto& c = state.counters;
+    const auto& b = state.binding;
+    return std::tie(state.focus, state.focus_hr, state.top_hr, state.manager.hr,
+        state.manager.value, state.context.hr, state.context.value, state.counters_status,
+        state.binding_status, state.candidate_status, b.context_id, b.generation, b.bound,
+        b.work_id, b.work_generation, b.candidate_snapshots, b.engine_results_taken,
+        c.engine_ready, c.coordinator_bound, c.observer_published, c.observer_has_context,
+        c.observer_awaiting_bind, c.rebind_pending, c.last_bind_status, c.last_target_revalidation,
+        c.binding_invalidations, c.binding_last_loss_reason, c.target_losses, c.observer_last_drop,
+        c.host_context_revision, c.host_context_submitted_revision, c.host_context_owed,
+        c.host_context_in_flight, c.work_kind, c.work_outcome, c.candidate_version,
+        c.candidate_items, c.candidate_menu_open, c.host_token_units, c.candidate_input_units,
+        state.candidate_context, state.candidate_generation, state.candidate_caret_utf16);
+    };
+    return key(current) == key(previous);
+  }
+  struct Entry {
+    unsigned long long sequence = 0, state_sequence = 0;
+    long long qpc = 0, state_begin_qpc = 0, state_end_qpc = 0, detail = 0;
+    const char* source = nullptr;
+    const char* phase = nullptr;
+    DWORD thread = 0;
+    HWND focus = nullptr, other_window = nullptr;
+    CanonicalIdentity manager, previous_manager, context;
+    HRESULT top_hr = E_PENDING;
+    bool is_sample = false;
+    State state;
+  };
+  static long long Clock() {
+    LARGE_INTEGER value = {};
+    ::QueryPerformanceCounter(&value);
+    return value.QuadPart;
+  }
+  Entry& Append(const char* source, long long detail = 0, bool is_sample = false) {
+    Entry& entry = entries_[sequence_ % entries_.size()];
+    entry = {};
+    entry.sequence = ++sequence_;
+    entry.qpc = Clock();
+    entry.source = source;
+    entry.phase = phase_;
+    entry.detail = detail;
+    entry.thread = ::GetCurrentThreadId();
+    entry.focus = ::GetFocus();
+    entry.state = state_;
+    entry.state_sequence = state_sequence_;
+    entry.state_begin_qpc = state_begin_qpc_;
+    entry.state_end_qpc = state_end_qpc_;
+    entry.is_sample = is_sample;
+    return entry;
+  }
+  void Notification(const char* source, ITfDocumentMgr* manager = nullptr,
+                    ITfDocumentMgr* previous = nullptr, ITfContext* supplied_context = nullptr) {
+    Entry& event = Append(source);
+    event.manager = ReadCanonicalIdentity(manager);
+    event.previous_manager = ReadCanonicalIdentity(previous);
+    ITfContext* top = nullptr;
+    event.top_hr = manager != nullptr ? manager->GetTop(&top) : E_POINTER;
+    event.context = ReadCanonicalIdentity(supplied_context != nullptr ? supplied_context : top);
+    if (top != nullptr) top->Release();
+  }
+  void Boundary(const char* boundary) {
+    const std::string point(boundary);
+    if (point == "EndCase-begin") phase_ = "EndCase-cleanup";
+    Sample(boundary, point != "pump-return");
+    if (point == "EndCase-before-host-release") Stop();
+    if (point == "EndCase-complete") { Dump(boundary); dumped_cleanup_ = true; }
+  }
+  static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    auto* trace = window_trace_;
+    if (trace == nullptr) return ::DefWindowProcW(window, message, wparam, lparam);
+    if (window == trace->window_ && (message == WM_SETFOCUS || message == WM_KILLFOCUS)) {
+      auto& event = trace->Append(message == WM_SETFOCUS ? "win32-WM_SETFOCUS-dispatch" :
+                                                                       "win32-WM_KILLFOCUS-dispatch");
+      event.other_window = reinterpret_cast<HWND>(wparam);
+    }
+    return ::CallWindowProcW(trace->previous_proc_, window, message, wparam, lparam);
+  }
+  ~RomajiEventTrace() = default;
+  ULONG references_ = 1;
+  const Case& test_case_;
+  RomajiBindingQueryFn binding_query_ = nullptr;
+  ITfThreadMgr* manager_ = nullptr;  // Borrowed only until explicit Stop before host deletion.
+  HWND window_ = nullptr;
+  WNDPROC previous_proc_ = nullptr;
+  DWORD thread_cookie_ = TF_INVALID_COOKIE, focus_cookie_ = TF_INVALID_COOKIE;
+  LARGE_INTEGER frequency_ = {};
+  const char* phase_ = "readiness";
+  bool sampling_ = true, dumped_cleanup_ = false;
+  unsigned long long sequence_ = 0, state_sequence_ = 0;
+  long long state_begin_qpc_ = 0, state_end_qpc_ = 0;
+  State state_;
+  std::array<Entry, 512> entries_ = {};
+  static thread_local RomajiEventTrace* window_trace_;
+};
+thread_local RomajiEventTrace* RomajiEventTrace::window_trace_ = nullptr;
+
+// FIX-248A observes only the controlled profile-4 fixture. It never pumps messages,
+// restores focus, requests an edit session or retains an extra COM reference.
+class RomajiDiagnostics {
+ public:
+  explicit RomajiDiagnostics(const Case& test_case)
+      : test_case_(test_case), started_ms_(::GetTickCount64()),
+        original_manager_(ReadCanonicalIdentity(test_case.doc->document_manager_for_test())),
+        original_context_(ReadCanonicalIdentity(test_case.doc->context())),
+        binding_query_(reinterpret_cast<RomajiBindingQueryFn>(::GetProcAddress(
+            test_case.product.module, "EpoCanvaTestQueryRomajiBinding"))) {
+    LocalCheck(binding_query_ != nullptr,
+               "prediction: ja romaji: read-only binding diagnostics export is available");
+    event_trace_ = new RomajiEventTrace(test_case_, binding_query_);
+  }
+  ~RomajiDiagnostics() {
+    event_trace_->Finish();
+    event_trace_->Release();
+  }
+
+  void SetPhase(const char* phase) { event_trace_->SetPhase(phase); }
+  void TraceResult(const char* boundary, bool success) {
+    event_trace_->Sample(boundary, true);
+    if (!success) event_trace_->Dump(boundary);
+  }
+
+  void Record(const char* phase, const InputRoute* route = nullptr,
+              const SeamCounters* wait_decision = nullptr) const {
+    event_trace_->Sample(phase, true);
+    if (std::string(phase).find("failure") != std::string::npos ||
+        std::string(phase).find("timeout") != std::string::npos) {
+      event_trace_->Dump(phase);
+    }
+    const ULONGLONG sample_started_ms = ::GetTickCount64();
+    const HWND window = test_case_.focus_window;
+    const HWND focus = ::GetFocus();
+    DWORD window_process = 0, focus_process = 0;
+    const DWORD window_thread = ::GetWindowThreadProcessId(window, &window_process);
+    const DWORD focus_thread = ::GetWindowThreadProcessId(focus, &focus_process);
+    ITfDocumentMgr* manager = nullptr;
+    ITfContext* context = nullptr;
+    const HRESULT focus_hr = test_case_.host->thread_manager_for_test()->GetFocus(&manager);
+    const HRESULT top_hr = manager != nullptr ? manager->GetTop(&context) : E_POINTER;
+    const auto manager_identity = ReadCanonicalIdentity(manager);
+    const auto context_identity = ReadCanonicalIdentity(context);
+    const bool manager_nonnull = manager != nullptr;
+    const bool context_nonnull = context != nullptr;
+    if (context != nullptr) context->Release();
+    if (manager != nullptr) manager->Release();
+    SeamCounters counters = {};
+    const int counters_status = test_case_.seam.query != nullptr
+        ? test_case_.seam.query(&counters) : -1;
+    RomajiBindingState binding = {};
+    const int binding_status = binding_query_ != nullptr ? binding_query_(&binding) : -1;
+    unsigned long long candidate_context = 0, candidate_generation = 0;
+    long long candidate_caret_utf16 = -1;
+    const int identity_status = test_case_.seam.candidate_identity != nullptr
+        ? test_case_.seam.candidate_identity(&candidate_context, &candidate_generation,
+                                              &candidate_caret_utf16) : -1;
+    const std::wstring& text = test_case_.doc->text_utf16();
+    const LONG start_utf16 = test_case_.doc->selection_start_utf16();
+    const LONG end_utf16 = test_case_.doc->selection_end_utf16();
+    const bool collapsed = start_utf16 == end_utf16;
+    std::cout << "  [romaji-stage] phase=" << phase << " profile=4"
+              << " elapsed_ms=" << sample_started_ms - started_ms_
+              << " sample_duration_ms=" << ::GetTickCount64() - sample_started_ms
+              << " current_thread=" << ::GetCurrentThreadId()
+              << " hwnd=" << window << " is_window=" << ::IsWindow(window)
+              << " hwnd_process=" << window_process << " hwnd_thread=" << window_thread
+              << " win32_focus=" << focus << " focus_is_window=" << ::IsWindow(focus)
+              << " focus_process=" << focus_process << " focus_thread=" << focus_thread
+              << " win32_focus_matches=" << (window != nullptr && focus == window)
+              << " get_focus_hr=" << focus_hr << " dm_nonnull=" << manager_nonnull
+              << " dm_iunknown_hr=" << manager_identity.hr
+              << " dm_iunknown_identity=" << manager_identity.value
+              << " original_dm_iunknown_hr=" << original_manager_.hr
+              << " original_dm_iunknown_identity=" << original_manager_.value
+              << " dm_matches_original=" << (SUCCEEDED(manager_identity.hr) &&
+                  SUCCEEDED(original_manager_.hr) && manager_identity.value != 0 &&
+                  manager_identity.value == original_manager_.value)
+              << " get_top_hr=" << top_hr << " context_nonnull=" << context_nonnull
+              << " context_iunknown_hr=" << context_identity.hr
+              << " context_iunknown_identity=" << context_identity.value
+              << " original_context_iunknown_hr=" << original_context_.hr
+              << " original_context_iunknown_identity=" << original_context_.value
+              << " context_matches_original=" << (SUCCEEDED(context_identity.hr) &&
+                  SUCCEEDED(original_context_.hr) && context_identity.value != 0 &&
+                  context_identity.value == original_context_.value)
+              << " counters_status=" << counters_status
+              << " engine_ready=" << counters.engine_ready
+              << " coordinator_bound=" << counters.coordinator_bound
+              << " coordinator_phase=" << counters.coordinator_phase
+              << " binding_status=" << binding_status
+              << " binding_context_id=" << binding.context_id
+              << " binding_bound=" << binding.bound
+              << " generation=" << binding.generation
+              << " generation_available=" << (binding_status == 0 && binding.bound != 0)
+              << " coordinator_work_id=" << binding.work_id
+              << " coordinator_work_generation=" << binding.work_generation
+              << " coordinator_candidate_snapshots=" << binding.candidate_snapshots
+              << " coordinator_engine_results_taken=" << binding.engine_results_taken
+              << " observer_has_context=" << counters.observer_has_context
+              << " observer_published=" << counters.observer_published
+              << " observer_awaiting_bind=" << counters.observer_awaiting_bind
+              << " gate=" << counters.gate << " permission=" << counters.permission
+              << " last_bind_status=" << counters.last_bind_status
+              << " last_target_revalidation=" << counters.last_target_revalidation
+              << " host_token_units_utf16=" << counters.host_token_units
+              << " candidate_input_units_utf16=" << counters.candidate_input_units
+              << " candidate_menu_open=" << counters.candidate_menu_open
+              << " candidate_items=" << counters.candidate_items
+              << " candidate_version=" << counters.candidate_version
+              << " candidate_identity_status=" << identity_status
+              << " candidate_context_id=" << candidate_context
+              << " candidate_generation=" << candidate_generation
+              << " candidate_generation_available=" << (identity_status == 0)
+              << " candidate_caret_utf16_code_units=" << candidate_caret_utf16
+              << " queue_pending=" << counters.queue_pending
+              << " queue_in_flight=" << counters.queue_in_flight
+              << " suggestion_pending=" << counters.suggestion_pending
+              << " suggestion_in_flight=" << counters.suggestion_in_flight
+              << " suggestion_queued=" << counters.suggestion_queued
+              << " suggestion_submitted=" << counters.suggestion_submitted
+              << " suggestion_completed=" << counters.suggestion_completed
+              << " suggestion_dropped=" << counters.suggestion_dropped
+              << " suggestion_stale=" << counters.suggestion_stale
+              << " host_context_owed=" << counters.host_context_owed
+              << " host_context_in_flight=" << counters.host_context_in_flight
+              << " host_context_revision=" << counters.host_context_revision
+              << " host_context_submitted_revision=" << counters.host_context_submitted_revision
+              << " host_context_caret_utf16_code_units=" << counters.host_context_caret
+              << " work_kind=" << counters.work_kind << " work_outcome=" << counters.work_outcome
+              << " works_accepted=" << counters.works_accepted
+              << " last_submit_status=" << counters.last_submit_status
+              << " target_binds=" << counters.target_binds
+              << " target_losses=" << counters.target_losses
+              << " binding_invalidations=" << counters.binding_invalidations
+              << " binding_last_loss_reason=" << counters.binding_last_loss_reason
+              << " observer_last_drop=" << counters.observer_last_drop
+              << " rebind_pending=" << counters.rebind_pending
+              << " host_edits_matched=" << counters.host_edits_matched
+              << " host_edits_unexpected=" << counters.host_edits_unexpected
+              << " client_create_requests=" << counters.engine_requests
+              << " client_create_results=" << counters.engine_results
+              << " backend_dispatch_total=unavailable backend_result_total=unavailable"
+              << " backend_candidate_count=unavailable fusion_result_count=unavailable"
+              << " actual_text_utf16_code_units=" << text.size()
+              << " actual_text_escaped=" << FixtureTextEscaped(text)
+              << " host_equals_nihon=" << (text == L"nihon")
+              << " selection_start_utf16_code_units=" << start_utf16
+              << " selection_end_utf16_code_units=" << end_utf16
+              << " selection_empty=" << collapsed
+              << " caret_utf16_code_units=" << (collapsed ? start_utf16 : -1)
+              << " caret_available=" << collapsed
+              << " caret_at_text_end=" << (collapsed && start_utf16 >= 0 &&
+                  static_cast<std::size_t>(start_utf16) == text.size())
+              << " input_events_attempted=" << input_events_attempted_
+              << " input_events_completed=" << input_events_completed_
+              << " swallowed_key_count=" << swallowed_key_count_
+              << " product_key_downs=" << counters.key_downs
+              << " product_eaten_key_downs=" << counters.eaten
+              << " typed_text_units_utf16=" << (route != nullptr ? route->typed_text_units : 0)
+              << " host_default_units_utf16=" << (route != nullptr ? route->host_inserted_units : 0)
+              << " product_suppressed_units_utf16="
+              << (route != nullptr ? route->product_suppressed_units : 0);
+    if (wait_decision != nullptr) {
+      std::cout << " wait_decision_menu_open=" << wait_decision->candidate_menu_open
+                << " wait_decision_items=" << wait_decision->candidate_items
+                << " wait_decision_host_token_units_utf16=" << wait_decision->host_token_units
+                << " wait_decision_candidate_input_units_utf16=" << wait_decision->candidate_input_units
+                << " wait_decision_candidate_version=" << wait_decision->candidate_version
+                << " wait_decision_phase=" << wait_decision->coordinator_phase
+                << " wait_decision_queue_pending=" << wait_decision->queue_pending
+                << " wait_decision_queue_in_flight=" << wait_decision->queue_in_flight;
+    }
+    std::cout << std::endl;
+  }
+
+  bool SendFixedTextHost(InputRoute* route, std::string* error,
+                         const std::function<bool()>& before_final_key = {}) {
+    SetPhase("input");
+    Record("C-before-SendTextHost", route);
+    // Same per-character adaptive route and final ownership check as SendTextHost.
+    // Diagnostics add no readiness wait, PumpSlice or focus repair between characters.
+    for (const WCHAR ch : std::wstring(L"nihon")) {
+      if (input_events_completed_ == 4 && before_final_key && !before_final_key()) return false;
+      ++input_events_attempted_;
+      bool eaten = false;
+      const bool sent = SendCharAdaptive(route, ch, &eaten, error);
+      if (sent) {
+        ++input_events_completed_;
+        if (eaten) ++swallowed_key_count_;
+      }
+      Record(sent ? "D-after-character" : "D-character-failed", route);
+      if (!sent) return false;
+    }
+    if (swallowed_key_count_ != 0) {
+      *error = "a host-owned text key was eaten";
+      return false;
+    }
+    return true;
+  }
+
+  void CheckHostReadback() const {
+    const std::wstring& actual = test_case_.doc->text_utf16();
+    const LONG start_utf16 = test_case_.doc->selection_start_utf16();
+    const LONG end_utf16 = test_case_.doc->selection_end_utf16();
+    LocalCheck(actual == L"nihon",
+               "prediction: ja romaji: complete host readback is exactly nihon, with no duplicate or missing characters");
+    LocalCheck(actual.size() == 5,
+               "prediction: ja romaji: host readback contains 5 UTF-16 code units");
+    LocalCheck(start_utf16 == end_utf16,
+               "prediction: ja romaji: host selection is empty after input");
+    LocalCheck(start_utf16 == 5 && end_utf16 == 5 && actual.size() == 5,
+               "prediction: ja romaji: caret is at host text end, UTF-16 code unit offset 5");
+  }
+
+ private:
+  static std::string FixtureTextEscaped(const std::wstring& text) {
+    // Only the alphabet of the owned synthetic input is printable. Unexpected
+    // content is described by its UTF-16 size, never copied from another context.
+    if (text.size() > 64) return "<redacted-over-64-UTF16-code-units>";
+    std::string escaped;
+    for (const wchar_t unit : text) {
+      if (std::wstring(L"nihon").find(unit) == std::wstring::npos) return "<redacted-non-fixture>";
+      char buffer[7] = {};
+      std::snprintf(buffer, sizeof(buffer), "\\u%04x", static_cast<unsigned>(unit));
+      escaped += buffer;
+    }
+    return "\"" + escaped + "\"";
+  }
+
+  const Case& test_case_;
+  ULONGLONG started_ms_;
+  CanonicalIdentity original_manager_;
+  CanonicalIdentity original_context_;
+  RomajiBindingQueryFn binding_query_ = nullptr;
+  RomajiEventTrace* event_trace_ = nullptr;
+  std::size_t input_events_attempted_ = 0;
+  std::size_t input_events_completed_ = 0;
+  std::size_t swallowed_key_count_ = 0;
+};
+
+// Same plain C layout as the test-DLL-only work pause export.
+struct CandidateWorkPauseState {
+  unsigned long long host_revision;
+  unsigned long long context_id;
+  unsigned long long generation;
+  unsigned long long work_id;
+  unsigned long long work_generation;
+  unsigned long long candidate_snapshots;
+  unsigned long long engine_results_taken;
+  int reached;
+};
+
+class ControlledCandidateWorkPause {
+ public:
+  explicit ControlledCandidateWorkPause(HMODULE module) {
+    arm_ = reinterpret_cast<ArmFn>(::GetProcAddress(module, "EpoCanvaTestArmCandidateWorkPause"));
+    query_ = reinterpret_cast<QueryFn>(::GetProcAddress(module, "EpoCanvaTestQueryCandidateWorkPause"));
+    clear_ = reinterpret_cast<ClearFn>(::GetProcAddress(module, "EpoCanvaTestClearCandidateWorkPause"));
+    reached_ = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    release_ = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  }
+  ~ControlledCandidateWorkPause() {
+    Release();
+    if (armed_ && clear_ != nullptr) clear_();
+    if (reached_ != nullptr) ::CloseHandle(reached_);
+    if (release_ != nullptr) ::CloseHandle(release_);
+  }
+  bool Arm() {
+    armed_ = arm_ != nullptr && query_ != nullptr && clear_ != nullptr &&
+        reached_ != nullptr && release_ != nullptr && arm_(5, 5, reached_, release_) == 0;
+    return armed_;
+  }
+  bool Wait(TestHost& host) const { return armed_ && host.PumpUntil(reached_, 15000); }
+  bool Query(CandidateWorkPauseState* state) const { return armed_ && query_(state) == 0; }
+  void Release() const { if (release_ != nullptr) ::SetEvent(release_); }
+
+ private:
+  using ArmFn = int (*)(long long, unsigned long long, void*, void*);
+  using QueryFn = int (*)(CandidateWorkPauseState*);
+  using ClearFn = int (*)();
+  ArmFn arm_ = nullptr;
+  QueryFn query_ = nullptr;
+  ClearFn clear_ = nullptr;
+  HANDLE reached_ = nullptr, release_ = nullptr;
+  bool armed_ = false;
+};
+
+bool RunControlledRomajiFocusRecovery(Case& test_case, RomajiDiagnostics& romaji,
+                                      InputRoute* route, SeamCounters* counters) {
+  const int failures_before = g_failures;
+  const std::string label = "controlled romaji focus recovery";
+  const auto binding_query = reinterpret_cast<RomajiBindingQueryFn>(::GetProcAddress(
+      test_case.product.module, "EpoCanvaTestQueryRomajiBinding"));
+  ControlledCandidateWorkPause pause(test_case.product.module);
+  CapturedCandidateSelection old_selection;
+  unsigned long long prefix_revision = 0;
+  std::string error;
+  const bool sent = romaji.SendFixedTextHost(route, &error, [&]() {
+    const bool prefix_menu = WaitForMenuForToken(*test_case.host, test_case.seam, counters, 4, 1, 15000) &&
+        WaitForStableMenu(*test_case.host, test_case.seam, counters, 8000) &&
+        CaptureCandidateSelection(test_case.seam, *counters, &old_selection, true);
+    LocalCheck(prefix_menu, label + ": real prefix candidate captured before the final host key");
+    if (!prefix_menu) return false;
+    prefix_revision = counters->host_context_revision;
+    const bool armed = pause.Arm();
+    LocalCheck(armed, label + ": one-shot final-token work pause armed");
+    return armed;
+  });
+  romaji.Record("E-after-SendTextHost", route);
+  LocalCheck(sent, label + ": nihon text stays with the host: " + error);
+  romaji.CheckHostReadback();
+  if (!sent || g_failures != failures_before) return false;
+
+  romaji.SetPhase("controlled-candidate-pending");
+  CandidateWorkPauseState held = {};
+  RomajiBindingState binding = {};
+  const bool pending = pause.Wait(*test_case.host) && pause.Query(&held) && held.reached &&
+      test_case.seam.query(counters) == 0 && binding_query != nullptr && binding_query(&binding) == 0 &&
+      binding.bound && binding.context_id == held.context_id && binding.generation == held.generation &&
+      binding.work_id == held.work_id && binding.work_generation == held.work_generation &&
+      held.work_id != 0 && held.generation != 0 && held.work_generation != 0 &&
+      held.host_revision > prefix_revision && counters->host_context_revision == held.host_revision &&
+      counters->host_context_submitted_revision == held.host_revision && counters->host_context_in_flight &&
+      counters->coordinator_phase == 2 &&  // WorkPhase::kEnginePending, including unconsumed results.
+      counters->host_token_units == 5 && counters->host_context_caret == 5 &&
+      // A retained prefix snapshot keeps its captured version while final work is pending.
+      counters->candidate_version == old_selection.version && binding.candidate_snapshots == held.candidate_snapshots &&
+      binding.engine_results_taken == held.engine_results_taken &&
+      old_selection.context_id == held.context_id && old_selection.generation == held.generation;
+  LocalCheck(pending, label + ": final host revision has real EnginePending work and no published result");
+  std::cout << "  [controlled-focus-gate] reached=" << held.reached
+            << " host_revision=" << held.host_revision << " prefix_revision=" << prefix_revision
+            << " submitted_revision=" << counters->host_context_submitted_revision
+            << " context_id=" << held.context_id << " generation=" << held.generation
+            << " work_id=" << held.work_id << " work_generation=" << held.work_generation
+            << " candidate_snapshots=" << held.candidate_snapshots
+            << " engine_results_taken=" << held.engine_results_taken
+            << " phase=" << counters->coordinator_phase
+            << " worker_execution_state=unavailable result_consumption_paused=1" << std::endl;
+  romaji.Record(pending ? "controlled-final-work-pending" : "controlled-pending-failure", route);
+  if (!pending) return false;
+  const auto before = *counters;
+  const auto original_store = test_case.doc->diagnostics().store;
+  const auto original_manager = ReadCanonicalIdentity(test_case.doc->document_manager_for_test());
+  const auto original_context = ReadCanonicalIdentity(test_case.doc->context());
+  PredictionFocusExcursion excursion(test_case);
+  romaji.SetPhase("controlled-focus-away");
+  const bool left = excursion.Leave();
+  LocalCheck(left && excursion.ForeignOwnsFocus(), label + ": real same-STA HWND/DM/Context migration completed");
+  if (!left) return false;
+  auto* foreign = excursion.foreign_document();
+  const auto unchanged = [&](const char* phase) {
+    SeamCounters current = {};
+    const auto original_now = test_case.doc->diagnostics().store;
+    const auto foreign_now = foreign->diagnostics().store;
+    const bool zero_writes = test_case.seam.query(&current) == 0 &&
+        current.replacement_attempts == before.replacement_attempts &&
+        current.replacement_applied == before.replacement_applied &&
+        current.edits_applied == before.edits_applied && current.plans_submitted == before.plans_submitted &&
+        original_now.set_text_calls == original_store.set_text_calls &&
+        original_now.insert_text_calls == original_store.insert_text_calls &&
+        original_now.set_selection_calls == original_store.set_selection_calls &&
+        original_now.text_mutations == original_store.text_mutations &&
+        foreign_now.set_text_calls == 0 && foreign_now.insert_text_calls == 0 &&
+        foreign_now.set_selection_calls == 0 && foreign_now.text_mutations == 0 &&
+        test_case.doc->text_utf16() == L"nihon" && test_case.doc->selection_start_utf16() == 5 &&
+        test_case.doc->selection_end_utf16() == 5 && foreign->text_utf16().empty() &&
+        foreign->selection_start_utf16() == 0 && foreign->selection_end_utf16() == 0;
+    LocalCheck(zero_writes, label + ": " + phase + " has zero product writes in both real documents");
+    std::cout << "  [controlled-zero-write] phase=" << phase << " exact=" << zero_writes
+              << " replacement_attempts=" << before.replacement_attempts << "/" << current.replacement_attempts
+              << " edits_applied=" << before.edits_applied << "/" << current.edits_applied
+              << " original_set_text=" << original_store.set_text_calls << "/" << original_now.set_text_calls
+              << " original_insert_text=" << original_store.insert_text_calls << "/" << original_now.insert_text_calls
+              << " original_mutations=" << original_store.text_mutations << "/" << original_now.text_mutations
+              << " foreign_set_text=" << foreign_now.set_text_calls
+              << " foreign_insert_text=" << foreign_now.insert_text_calls
+              << " foreign_mutations=" << foreign_now.text_mutations << std::endl;
+    return zero_writes;
+  };
+  if (!unchanged("immediate-focus-loss")) return false;
+  const auto lost_focus = TraceHostFocus("controlled-focus-away", test_case.host,
+      test_case.doc->context(), test_case.focus_window);
+  LocalCheck(!RestorePredictionHostFocus(*test_case.host, test_case.doc->context(), lost_focus),
+             label + ": the existing focus recovery guard refuses the foreign target");
+  const auto loss_deadline = ::GetTickCount64() + 5000;
+  bool dropped = false, foreign_kept_focus = true;
+  do {
+    PumpSlice(*test_case.host, 10);
+    foreign_kept_focus = foreign_kept_focus && excursion.ForeignOwnsFocus();
+    dropped = test_case.seam.query(counters) == 0 && !counters->coordinator_bound &&
+        !counters->observer_published && !counters->candidate_menu_open &&
+        counters->target_losses > before.target_losses && counters->binding_invalidations > before.binding_invalidations;
+  } while (!dropped && foreign_kept_focus && ::GetTickCount64() < loss_deadline);
+  LocalCheck(dropped && foreign_kept_focus, label + ": original binding revoked without taking back focus");
+  romaji.Record(dropped ? "controlled-original-binding-revoked" : "controlled-binding-loss-failure", route);
+  if (!dropped || !foreign_kept_focus) return false;
+  pause.Release();
+  const auto retirement_deadline = ::GetTickCount64() + 5000;
+  bool settled = false;
+  do {
+    PumpSlice(*test_case.host, 10);
+    foreign_kept_focus = foreign_kept_focus && excursion.ForeignOwnsFocus();
+    settled = test_case.seam.query(counters) == 0 && counters->retiring_bindings == 0 &&
+        counters->unresolved_engine == 0 && counters->unresolved_close == 0 &&
+        counters->retired_settled > before.retired_settled && counters->coordinator_phase == 0;
+  } while (!settled && foreign_kept_focus && ::GetTickCount64() < retirement_deadline);
+  const bool discarded = settled && foreign_kept_focus && !counters->coordinator_bound &&
+      !counters->candidate_menu_open && binding_query(&binding) == 0 && !binding.bound &&
+      binding.candidate_snapshots == held.candidate_snapshots;
+  LocalCheck(discarded, label + ": old real work drained through retirement without publishing a candidate");
+  TraceReadinessCounters("controlled-old-work-retired", *counters, true, 0);
+  romaji.Record(discarded ? "controlled-old-work-retired" : "controlled-retirement-failure", route);
+  if (!discarded || !unchanged("after-old-work-retirement")) return false;
+  if (!CheckStaleCandidateRefused(test_case, old_selection, L"nihon",
+          label + ": old prefix selection refused while unfocused")) return false;
+  for (int tick = 0; tick < 10; ++tick) {
+    PumpSlice(*test_case.host, 10);
+    foreign_kept_focus = foreign_kept_focus && excursion.ForeignOwnsFocus();
+  }
+  LocalCheck(foreign_kept_focus, label + ": foreign HWND/DM/Context keep focus throughout the delayed observation");
+  if (!foreign_kept_focus || !unchanged("delayed-focus-loss")) return false;
+
+  romaji.SetPhase("controlled-explicit-host-return");
+  const bool returned = excursion.Return();
+  LocalCheck(returned, label + ": test host explicitly returned to the original window");
+  const auto returned_focus = TraceHostFocus("controlled-host-return", test_case.host,
+      test_case.doc->context(), test_case.focus_window);
+  const bool ready = returned && ReadyToType(*test_case.host, test_case.product.sink,
+      test_case.doc->context(), kEngineReadinessBudgetMs, counters);
+  const bool same_identity = ready && returned_focus.valid() &&
+      ReadCanonicalIdentity(test_case.doc->document_manager_for_test()).value == original_manager.value &&
+      ReadCanonicalIdentity(test_case.doc->context()).value == original_context.value &&
+      binding_query(&binding) == 0 && binding.bound && binding.context_id == held.context_id &&
+      binding.generation > held.generation && counters->target_binds > before.target_binds;
+  LocalCheck(same_identity, label + ": original DM/Context rebound with a new valid generation");
+  if (!same_identity) return false;
+  romaji.SetPhase("controlled-automatic-candidate-recovery");
+  CapturedCandidateSelection current_selection;
+  const bool recovered = WaitForMenuForToken(*test_case.host, test_case.seam, counters, 5, 2, 15000) &&
+      WaitForStableMenu(*test_case.host, test_case.seam, counters, 8000) &&
+      CaptureCandidateSelection(test_case.seam, *counters, &current_selection) &&
+      current_selection.context_id == held.context_id && current_selection.generation == binding.generation &&
+      current_selection.version > old_selection.version && current_selection.caret_utf16 == 5 &&
+      counters->host_context_submitted_revision == counters->host_context_revision &&
+      counters->host_context_submitted_revision > held.host_revision;
+  LocalCheck(recovered, label + ": new binding automatically reread existing nihon and restored current-token candidates");
+  romaji.Record(recovered ? "controlled-automatic-recovery-success" : "controlled-automatic-recovery-failure", route);
+  if (!recovered || !unchanged("after-automatic-recovery")) return false;
+  std::cout << "  [controlled-recovery-contract] automatic_host_reread=1 user_retrigger_before_recovery=0"
+            << " context_id=" << current_selection.context_id << " old_generation=" << held.generation
+            << " new_generation=" << current_selection.generation << " old_version=" << old_selection.version
+            << " new_version=" << current_selection.version << std::endl;
+  if (!CheckStaleCandidateRefused(test_case, old_selection, L"nihon",
+          label + ": old captured selection refused after return")) return false;
+  auto stale_version = current_selection;
+  stale_version.version = old_selection.version;
+  if (!CheckStaleCandidateRefused(test_case, stale_version, L"nihon",
+          label + ": old menu version alone refused")) return false;
+  auto stale_generation = current_selection;
+  stale_generation.generation = held.generation;
+  if (!CheckStaleCandidateRefused(test_case, stale_generation, L"nihon",
+          label + ": old generation alone refused")) return false;
+  if (!unchanged("after-restored-stale-selection-controls")) return false;
+  // As in FIX-247, the old-generation refusal dismisses the menu. Refresh only after
+  // automatic recovery was proved, through two real host selection notifications.
+  const auto client = test_case.host->client_id();
+  const HRESULT away = test_case.doc->SetSelectionForTest(client, 0);
+  PumpSlice(*test_case.host, 20);
+  const HRESULT back = test_case.doc->SetSelectionForTest(client, 5);
+  const bool refreshed = SUCCEEDED(away) && SUCCEEDED(back) &&
+      WaitForStableMenu(*test_case.host, test_case.seam, counters, 8000, current_selection.version) &&
+      test_case.doc->text_utf16() == L"nihon" && test_case.doc->selection_start_utf16() == 5 &&
+      test_case.doc->selection_end_utf16() == 5 && foreign->text_utf16().empty() &&
+      foreign->diagnostics().store.text_mutations == 0;
+  LocalCheck(refreshed, label + ": real host caret notifications refresh the dismissed menu for explicit selection");
+  return refreshed && g_failures == failures_before;
+}
+
 // End-to-end product acceptance for the two requirements that a completion-only test cannot
 // show: the menu follows the preceding host text (next-word prediction), and an abbreviation
 // expands through the same explicit-selection path. It also drives the non-English profiles
 // through the real TSF controller, not only through the backend API.
-bool RunPredictionAndLanguageCases(const std::filesystem::path& stage,
-                                   const std::filesystem::path& user_root,
-                                   int binding_cycles = 0) {
+const auto& PredictionCases() {
   struct PredictionCase {
     const char* name;
     int profile_id;
@@ -2734,7 +4224,7 @@ bool RunPredictionAndLanguageCases(const std::filesystem::path& stage,
     // read and selection path are identical.
     const wchar_t* initial_text = nullptr;
   };
-  const PredictionCase cases[] = {
+  static const PredictionCase cases[] = {
       // Context "thank you" with an empty current token. The pinned model's top word is
       // "for"; the candidate menu must contain it and selection must insert it at the caret.
       {"en next-word", 1, L"thank you ", L"for", L"thank you for", 5, false, true, false, 6},
@@ -2775,8 +4265,18 @@ bool RunPredictionAndLanguageCases(const std::filesystem::path& stage,
       {"en dvorak", 12, L"hell", L"hello", L"hello", 4, false, false, false, 1},
       {"en azerty", 13, L"hell", L"hello", L"hello", 4, false, false, false, 1},
   };
+  return cases;
+}
+
+bool RunPredictionAndLanguageCases(const std::filesystem::path& stage,
+                                   const std::filesystem::path& user_root,
+                                   int binding_cycles = 0) {
+  const auto& cases = PredictionCases();
   for (int cycle = 0; cycle < (binding_cycles ? binding_cycles : static_cast<int>(std::size(cases))); ++cycle) {
     const auto& test = cases[binding_cycles ? (cycle % 2 == 0 ? 0 : 3) : cycle];
+    if (!g_diagnostic_prediction_case.empty() && g_diagnostic_prediction_case != test.name) {
+      continue;
+    }
     const int failures_before = g_failures;
     const std::string label = std::string("prediction: ") + test.name;
     epocanva::product::ProductSettings settings;
@@ -2807,6 +4307,11 @@ bool RunPredictionAndLanguageCases(const std::filesystem::path& stage,
       EndCase(&test_case);
       continue;
     }
+    const bool romaji_fixture = test.profile_id == 4 && std::string(test.name) == "ja romaji" &&
+        test.initial_text == nullptr && std::wstring(test.raw) == L"nihon";
+    std::unique_ptr<RomajiDiagnostics> romaji;
+    if (romaji_fixture) romaji = std::make_unique<RomajiDiagnostics>(test_case);
+    if (romaji) romaji->Record("A-after-BeginCase");
     ProductSeam seam = test_case.seam;
     if (!seam.usable()) {
       LocalCheck(false, label + ": controlled seam available");
@@ -2816,7 +4321,12 @@ bool RunPredictionAndLanguageCases(const std::filesystem::path& stage,
     InputRoute route{test_case.host, test_case.doc, test_case.product.sink,
                      test_case.doc->context()};
     std::string error;
-    SeamCounters counters;
+    SeamCounters counters = {};
+    std::cout << "  [prediction-fixture] case=" << test.name
+              << " profile=" << test.profile_id
+              << " input=" << epocanva::product::WideToUtf8(test.raw)
+              << " initial_host=" << epocanva::product::WideToUtf8(test_case.doc->text_utf16())
+              << " input_utf16_code_units=" << std::wstring(test.raw).size() << std::endl;
     if (binding_cycles) {
       const auto deadline = ::GetTickCount64() + kEngineReadinessBudgetMs;
       do {
@@ -2830,27 +4340,55 @@ bool RunPredictionAndLanguageCases(const std::filesystem::path& stage,
         test_case.doc->SetScopeAnswer(epocanva::tsf::edit::test::TestScopeAnswer::kScopes, {IS_DEFAULT});
       }
     }
-    LocalCheck(ReadyToType(*test_case.host, test_case.product.sink,
-                           test_case.doc->context(), binding_cycles ? 8000 : kEngineReadinessBudgetMs, &counters),
-               label + ": engine path ready");
+    if (g_diagnostic_focus_loss &&
+        !CheckPredictionFocusLoss(test_case, &counters, label + ": startup", true)) {
+      EndCase(&test_case);
+      continue;
+    }
+    const bool ready = ReadyToType(*test_case.host, test_case.product.sink,
+        test_case.doc->context(), binding_cycles ? 8000 : kEngineReadinessBudgetMs, &counters);
+    if (romaji) romaji->Record(ready ? "B-after-ReadyToType-success" : "B-after-ReadyToType-failure", &route);
+    LocalCheck(ready, label + ": engine path ready");
     if (binding_cycles && g_failures != failures_before) {
       EndCase(&test_case);
       return false;
     }
+    if (g_diagnostic_focus_loss && counters.coordinator_bound != 0 &&
+        !CheckPredictionFocusLoss(test_case, &counters, label + ": bound", false)) {
+      EndCase(&test_case);
+      continue;
+    }
     if (test.initial_text != nullptr) {
       LocalCheck(test_case.doc->text_utf16() == test.initial_text,
                  label + ": the host already holds the native-script token");
+    } else if (g_controlled_romaji_focus_recovery && romaji) {
+      if (!ready || !RunControlledRomajiFocusRecovery(test_case, *romaji, &route, &counters)) {
+        romaji->TraceResult("controlled-focus-recovery-failure", false);
+        EndCase(&test_case);
+        continue;
+      }
+    } else if (romaji) {
+      const bool sent = romaji->SendFixedTextHost(&route, &error);
+      romaji->Record("E-after-SendTextHost", &route);
+      LocalCheck(sent, label + ": text stays with the host: " + error);
+      romaji->CheckHostReadback();
     } else {
       LocalCheck(SendTextHost(&route, test.raw, &error),
                  label + ": text stays with the host: " + error);
     }
     const std::size_t token_units = test.next_word ? 0 :
         std::wstring(test.initial_text != nullptr ? test.initial_text : test.raw).size();
+    if (romaji) {
+      romaji->SetPhase("candidate-wait");
+      romaji->Record("F-before-WaitForMenuForToken", &route);
+    }
     const bool menu = WaitForMenuForToken(*test_case.host, seam, &counters, token_units,
                                           test.next_word ? 1 : 2, 15000);
+    if (romaji) romaji->Record(menu ? "G-menu-success" : "G-menu-timeout", &route, &counters);
     LocalCheck(menu, label + ": a menu for the current host token opened");
     bool selected_ok = false;
     if (menu) {
+      PrintCandidateTexts(seam, counters, test.name);
       std::size_t index = FindCandidateByText(seam, counters, test.expected_candidate);
       if (index == static_cast<std::size_t>(-1)) {
         PrintCandidateTexts(seam, counters, test.name);
@@ -2860,18 +4398,41 @@ bool RunPredictionAndLanguageCases(const std::filesystem::path& stage,
           LocalCheck(seam.kind(static_cast<unsigned>(index)) == test.expected_kind,
                      label + ": candidate kind identifies its source");
         }
-        LocalCheck(WaitForStableMenu(*test_case.host, seam, &counters, 8000),
-                   label + ": menu stable before selection");
+        if (romaji) romaji->SetPhase("candidate-stability-wait");
+        const bool stable = WaitForStableMenu(*test_case.host, seam, &counters, 8000);
+        if (romaji) romaji->TraceResult(stable ? "menu-stable" : "menu-stability-timeout", stable);
+        LocalCheck(stable, label + ": menu stable before selection");
         index = FindCandidateByText(seam, counters, test.expected_candidate);
         if (index == static_cast<std::size_t>(-1)) {
           PrintCandidateTexts(seam, counters, test.name);
           LocalCheck(false, label + ": expected candidate survives until selection");
         } else {
-          LocalCheck(seam.select(counters.candidate_version, static_cast<int>(index)) == 0,
-                     label + ": selection submitted");
+          PrintCandidateTexts(seam, counters, test.name);
+          TraceReadinessCounters("prediction-before-selection", counters, true, 0);
+          TraceHostFocus("prediction-before-selection", test_case.host,
+                         test_case.doc->context(), test_case.focus_window);
+          if (romaji) romaji->SetPhase("explicit-selection");
+          const bool selection_submitted = seam.select(counters.candidate_version, static_cast<int>(index)) == 0;
+          if (romaji) romaji->TraceResult("selection-submit-return", selection_submitted);
+          LocalCheck(selection_submitted, label + ": selection submitted");
           selected_ok = WaitForText(*test_case.host, test_case.doc, test.expected_document,
                                     10000);
+          if (romaji) romaji->TraceResult(selected_ok ? "selection-text-success" :
+                                                                  "selection-text-timeout", selected_ok);
           LocalCheck(selected_ok, label + ": selection produced the expected host text");
+          // Report only the fixed fixture expectation after exact read-back succeeds.
+          // No arbitrary document text is included in diagnostics.
+          if (selected_ok) {
+            std::cout << "  [synthetic-host] case=" << test.name
+                      << " profile=" << test.profile_id
+                      << " exact=1 utf16_code_units=" << test_case.doc->text_utf16().size()
+                      << " verified_fixture_text="
+                      << epocanva::product::WideToUtf8(test.expected_document) << std::endl;
+            seam.query(&counters);
+            PrintSeamCounters(counters, "prediction-selected");
+            TraceHostFocus("prediction-selected", test_case.host,
+                           test_case.doc->context(), test_case.focus_window);
+          }
         }
       }
     }
@@ -2920,7 +4481,7 @@ bool RunPredictionAndLanguageCases(const std::filesystem::path& stage,
       if (g_failures != failures_before) return false;
     }
   }
-  if (binding_cycles) return g_failures == 0;
+  if (binding_cycles || !g_diagnostic_prediction_case.empty()) return g_failures == 0;
   RunContextualAbbreviationCase(stage, user_root);
   RunNextWordWordOnlyCase(stage, user_root);
   return g_failures == 0;
@@ -5019,6 +6580,7 @@ int main(int argc, char** argv) {
   std::filesystem::path run_root;
   std::filesystem::path deployment_exe;
   std::string mode = "input";
+  bool diagnostic_case_requested = false;
   int watchdog_ms = 0;
   for (int index = 1; index < argc; ++index) {
     const std::string arg = argv[index];
@@ -5034,12 +6596,51 @@ int main(int argc, char** argv) {
       run_root = std::filesystem::path(argv[++index]);
     } else if (arg == "--mode" && index + 1 < argc) {
       mode = argv[++index];
+    } else if (arg == "--controlled-romaji-focus-recovery") {
+      if (g_controlled_romaji_focus_recovery) {
+        std::cout << "usage error: --controlled-romaji-focus-recovery may be specified only once\n";
+        return 2;
+      }
+      g_controlled_romaji_focus_recovery = true;
+    } else if (arg == "--diagnostic-focus-loss") {
+      g_diagnostic_focus_loss = true;
+    } else if (arg == "--diagnostic-prediction-case") {
+      if (diagnostic_case_requested || index + 1 >= argc) {
+        std::cout << "usage error: --diagnostic-prediction-case requires one exact case name\n";
+        return 2;
+      }
+      diagnostic_case_requested = true;
+      g_diagnostic_prediction_case = argv[++index];
     } else if (arg == "--deployment-exe" && index + 1 < argc) {
       deployment_exe = std::filesystem::path(argv[++index]);
     } else if (arg == "--watchdog-ms" && index + 1 < argc) {
       watchdog_ms = std::atoi(argv[++index]);
     }
   }
+  if (g_controlled_romaji_focus_recovery &&
+      (!diagnostic_case_requested || g_diagnostic_prediction_case != "ja romaji" ||
+       mode != "multilingual-prediction" || g_diagnostic_focus_loss)) {
+    std::cout << "usage error: --controlled-romaji-focus-recovery requires only the explicit "
+                 "ja romaji diagnostic case in multilingual-prediction mode\n";
+    return 2;
+  }
+  if (g_diagnostic_focus_loss && !diagnostic_case_requested) {
+    std::cout << "usage error: --diagnostic-focus-loss requires an explicit diagnostic case\n";
+    return 2;
+  }
+  if (diagnostic_case_requested) {
+    bool found = false;
+    for (const auto& test : PredictionCases()) {
+      if (g_diagnostic_prediction_case == test.name) found = true;
+    }
+    if (mode != "multilingual-prediction" || g_diagnostic_prediction_case.empty() || !found) {
+      std::cout << "usage error: --diagnostic-prediction-case requires mode "
+                   "multilingual-prediction and an existing nonempty exact case name\n";
+      return 2;
+    }
+  }
+  g_maintain_prediction_focus = mode == "multilingual-prediction" || mode == "binding-stress";
+  g_trace_host_focus = g_maintain_prediction_focus;
   if (product_dll.empty() || rime_dll.empty() || data_dir.empty() ||
       lexicon.empty() || run_root.empty() || !run_root.is_absolute()) {
     std::cout
@@ -5047,7 +6648,8 @@ int main(int argc, char** argv) {
            "--run-root <absolute> [--mode input|engine-missing|engine-mismatch|candidate|"
            "multilingual-prediction|replacement-faults|suggestion-resync|continuous|capacity|"
            "unload-contract|degraded-keys|startup|startup-lifecycle|privacy] "
-           "[--watchdog-ms N]\n";
+           "[--watchdog-ms N] [--diagnostic-prediction-case <exact case name>] "
+           "[--diagnostic-focus-loss] [--controlled-romaji-focus-recovery]\n";
     return 2;
   }
 
@@ -5322,6 +6924,11 @@ int main(int argc, char** argv) {
   if (g_failures != 0) {
     std::cout << "FAILED: " << g_failures << " check(s)\n";
     return 14;
+  }
+  if (diagnostic_case_requested) {
+    if (g_controlled_romaji_focus_recovery) std::cout << "CONTROLLED_FOCUS_RECOVERY_PASS\n";
+    std::cout << "DIAGNOSTIC PASS (not formal acceptance)\n";
+    return 0;
   }
   std::cout << "RESULT PASS\n";
   return 0;

@@ -15,6 +15,9 @@
 #include "product_io.h"
 #include "product_paths.h"
 #include "product_settings.h"
+#ifdef EPOCANVA_TSF_DIRECT_SINK_TEST
+#include "product_test_seam.h"
+#endif
 
 namespace epocanva {
 namespace tsf {
@@ -1018,7 +1021,12 @@ void ProductTextController::PumpNow() {
       ++rebind_requests_;
     }
   }
+#ifdef EPOCANVA_TSF_DIRECT_SINK_TEST
+  // Pause only the captured result consumption. Real binding/observer pumps below still run.
+  if (!HoldCandidateWorkForTest(this, coordinator_->Snapshot())) coordinator_->Pump();
+#else
   coordinator_->Pump();
+#endif
   const ClientProvider::Harvest harvest = clients_->TakeReady();
   if (harvest.failed && harvest.failed_client == clients_->last_client()) {
     // The suggestion client failed. Text already in the document is untouched; only the
