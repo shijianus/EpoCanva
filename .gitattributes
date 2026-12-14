@@ -54,6 +54,10 @@ CMakeLists.txt text eol=lf
 # therefore does not apply to them.
 data/product/licenses/*.txt -whitespace
 
+# Preserve the upstream conformance file including spaces in its comment header.
+# Its exact bytes are pinned by data/manifests/unicode-grapheme.sources.json.
+tests/unicode/GraphemeBreakTest.txt -text -whitespace
+
 # Unified-diff patch files also keep their bytes verbatim. Every blank context
 # line is a single space by definition, so `git diff --check` on a newly added
 # patch reports the diff syntax itself. The patch hash is pinned in

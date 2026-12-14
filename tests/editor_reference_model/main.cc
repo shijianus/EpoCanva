@@ -16,30 +16,26 @@
 #include <iterator>
 #include <memory>
 #include <stdexcept>
-#include <sstream>
 #include <string>
 #include <vector>
 
 #include "edit_plan.h"
 #include "edit_session.h"
 #include "test_host.h"
+#include "replay.h"
+#include "unicode/editing.h"
 
 namespace {
+using namespace epocanva::test::replay;
 using namespace epocanva::tsf::edit;
 using epocanva::tsf::edit::test::TestDocument;
 using epocanva::tsf::edit::test::TestDocumentOptions;
 using epocanva::tsf::edit::test::TestHost;
 
-constexpr std::uint64_t kSeeds[] = {0x5eed000000000001ULL, 0x5eed000000000002ULL,
-    0x5eed000000000003ULL, 0x5eed000000000004ULL, 0x5eed000000000005ULL};
 constexpr const char* kNames[] = {"insert", "delete", "caret-utf16", "selection-utf16",
                                  "undo", "invalid-state"};
 const std::array<std::u32string, 10> kText = {U"a", U"\u4e2d", U"\u00e9", U"\u3042",
     U"\ud55c", U"\U0001f642", U"e\u0301", U"\U0001f469\u200d\U0001f4bb", U"ab", U"\U00020000"};
-
-void Require(bool value, const char* what) {
-  if (!value) throw std::runtime_error(what);
-}
 
 LONG Width(char32_t scalar) { return scalar > 0xffff ? 2 : 1; }
 LONG Units(const std::u32string& text) {
@@ -100,13 +96,47 @@ struct Oracle {
     text.insert(next, replacement.begin(), replacement.end());
     start_utf16 = end_utf16 = first_utf16 + Units(replacement);
   }
-  std::vector<LONG> Boundaries() const {
+  // The two multi-scalar clusters in kText are inserted and removed whole.
+  // "ab" is two clusters. Keep this fixture oracle independent of the core.
+  std::vector<LONG> GraphemeBoundariesUtf16() const {
     std::vector<LONG> result{0};
     LONG offset_utf16 = 0;
-    for (auto scalar : text) { offset_utf16 += Width(scalar); result.push_back(offset_utf16); }
+    std::u32string_view rest(text);
+    while (!rest.empty()) {
+      std::size_t cluster_scalars = 1;
+      for (const auto* cluster : {&kText[6], &kText[7]}) {
+        if (rest.substr(0, cluster->size()) == *cluster) cluster_scalars = cluster->size();
+      }
+      for (auto scalar : rest.substr(0, cluster_scalars)) offset_utf16 += Width(scalar);
+      result.push_back(offset_utf16);
+      rest.remove_prefix(cluster_scalars);
+    }
     return result;
   }
 };
+
+// Cross-check actual synthetic TSF UTF-16 content after the independent scalar
+// oracle has verified the live selection and composition. No host writes here.
+bool MatchesBoundaries(const std::wstring& document, const Oracle& model) {
+  using namespace epocanva::unicode;
+  static_assert(sizeof(wchar_t) == sizeof(char16_t));
+  const std::u16string text(document.begin(), document.end());
+  const auto map = BoundaryMap::FromUtf16(text);
+  if (!map || !map->IsSelection({static_cast<std::size_t>(model.start_utf16),
+                                 static_cast<std::size_t>(model.end_utf16)})) return false;
+  if (model.composition_start_utf16 >= 0) {
+    const auto start_utf16 = static_cast<std::size_t>(model.composition_start_utf16);
+    if (!map->IsSelection({start_utf16, start_utf16 + model.composition_extent_utf16})) return false;
+  }
+  const auto expected = model.GraphemeBoundariesUtf16();
+  std::size_t utf16 = 0;
+  for (std::size_t cluster = 1; cluster < expected.size(); ++cluster) {
+    const auto next = map->Next(utf16);
+    if (!next || *next != static_cast<std::size_t>(expected[cluster])) return false;
+    utf16 = *next;
+  }
+  return utf16 == text.size() && !map->Next(utf16);
+}
 
 // Application-owned edit. This is the host side of delete and undo, not an
 // alternative product executor. All writes still traverse msctf.dll's lock.
@@ -155,7 +185,6 @@ class HostWrite final : public ITfEditSession {
   LONG start_utf16_, end_utf16_;
 };
 
-struct Operation { unsigned kind, a, b, value; };
 struct HostSnapshot { std::wstring text; LONG start_utf16, end_utf16; };
 struct ResourceSample {
   std::size_t completed_operations;
@@ -165,6 +194,7 @@ struct ResourceSample {
 };
 struct RunResult {
   std::string mismatch;
+  std::optional<Reduction> reduction;
   std::size_t operations = 0;
   std::array<std::size_t, 6> counts{};
   std::uint64_t elapsed_ms = 0;
@@ -182,7 +212,7 @@ ResourceSample Sample(std::size_t completed_operations, ULONGLONG started_ms) {
           counters.WorkingSetSize, counters.PrivateUsage, counters.PeakWorkingSetSize};
 }
 
-RunResult Run(const std::vector<Operation>& operations) {
+RunResult Run(const Sequence& operations, Deadline deadline = Clock::now() + kRunTimeout) {
   RunResult result;
   result.resource_samples.reserve(12);
   const ULONGLONG started_ms = GetTickCount64();
@@ -232,6 +262,7 @@ RunResult Run(const std::vector<Operation>& operations) {
       Require(SUCCEEDED(request) && SUCCEEDED(session_hr) && SUCCEEDED(applied), "host edit failed");
     };
     for (const auto& operation : operations) {
+      if (Clock::now() >= deadline) { result.mismatch = "time-limit"; break; }
       const unsigned kind = operation.kind == 6 ? 0 : operation.kind;
       Require(kind < 6, "invalid replay operation");
       ++result.operations; ++result.counts[kind];
@@ -270,7 +301,7 @@ RunResult Run(const std::vector<Operation>& operations) {
         } else {
           LONG first_utf16 = model.start_utf16;
           if (first_utf16 == model.end_utf16 && first_utf16 > 0) {
-            const auto boundaries = model.Boundaries();
+            const auto boundaries = model.GraphemeBoundariesUtf16();
             first_utf16 = *std::prev(std::find(boundaries.begin(), boundaries.end(), first_utf16));
           }
           WriteHost(first_utf16, model.end_utf16, L"", first_utf16, first_utf16);
@@ -278,7 +309,7 @@ RunResult Run(const std::vector<Operation>& operations) {
         }
       } else if (kind == 2 || kind == 3) {
         Retire();
-        const auto boundaries = model.Boundaries();
+        const auto boundaries = model.GraphemeBoundariesUtf16();
         const LONG first_utf16 = boundaries[operation.a % boundaries.size()];
         const LONG last_utf16 = kind == 2 ? first_utf16 : boundaries[operation.b % boundaries.size()];
         model.start_utf16 = std::min(first_utf16, last_utf16);
@@ -339,7 +370,13 @@ RunResult Run(const std::vector<Operation>& operations) {
           Require(pending.status == EditStatus::kPending && session.HasPending(), "async callback not pending");
           if (mode == 2) session.Invalidate();
           else session.SetInputPermission(InputPermission::kDenied);
-          Require(host->PumpUntil(session.CompletionEvent(), 5000), "async completion timed out");
+          const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+          const auto wait_ms = std::min<std::int64_t>(5000, remaining.count());
+          if (wait_ms <= 0 || !host->PumpUntil(session.CompletionEvent(), static_cast<DWORD>(wait_ms))) {
+            Require(wait_ms < 5000, "async completion timed out");
+            result.mismatch = "time-limit";
+            break;
+          }
           const auto rejected = session.PendingResult();
           Require(mode == 2 ? rejected.status == EditStatus::kStale
                              : rejected.status == EditStatus::kRejected &&
@@ -355,7 +392,8 @@ RunResult Run(const std::vector<Operation>& operations) {
           session.SetInputPermission(InputPermission::kAllowed);
         }
       }
-      if (document->text_utf16() != Encode16(model.text)) result.mismatch = "document";
+      const auto live_text = document->text_utf16();
+      if (live_text != Encode16(model.text)) result.mismatch = "document";
       else if (document->selection_start_utf16() != model.start_utf16 ||
                document->selection_end_utf16() != model.end_utf16) result.mismatch = "selection";
       else if (session.active_composition() != (model.composition_start_utf16 >= 0)) result.mismatch = "composition";
@@ -365,6 +403,8 @@ RunResult Run(const std::vector<Operation>& operations) {
             observed.composition_length_utf16 != model.composition_extent_utf16)
           result.mismatch = "composition-range-utf16";
       }
+      if (result.mismatch.empty() && !MatchesBoundaries(live_text, model))
+        result.mismatch = "grapheme-boundaries-utf16";
       if (result.operations % 10000 == 0)
         result.resource_samples.push_back(Sample(result.operations, started_ms));
       if (!result.mismatch.empty()) break;
@@ -381,72 +421,14 @@ RunResult Run(const std::vector<Operation>& operations) {
   return result;
 }
 
-std::vector<Operation> Generate(std::uint64_t seed, std::size_t count) {
-  auto Next = [&]() { seed ^= seed >> 12; seed ^= seed << 25; seed ^= seed >> 27;
-                     return static_cast<unsigned>((seed * 0x2545f4914f6cdd1dULL) >> 32); };
-  std::vector<Operation> operations; operations.reserve(count);
-  for (std::size_t operation_count = 0; operation_count < count; ++operation_count) {
-    Operation operation{};
-    // First six operations guarantee every category, independent of RNG luck.
-    operation.kind = operation_count < 6 ? static_cast<unsigned>(operation_count) : Next() % 6;
-    operation.a = Next(); operation.b = Next(); operation.value = Next();
-    operations.push_back(operation);
-  }
-  return operations;
-}
-
-void WriteOperations(const std::string& path, const std::vector<Operation>& operations) {
-  std::ofstream output(path, std::ios::binary | std::ios::trunc);
-  for (const auto& operation : operations)
-    output << operation.kind << ' ' << operation.a << ' ' << operation.b << ' ' << operation.value << '\n';
-  output.flush(); Require(static_cast<bool>(output), "replay write failed");
-  output.close(); Require(!output.fail(), "replay close failed");
-}
-std::vector<Operation> ReadOperations(const std::string& path) {
-  std::ifstream input(path, std::ios::binary);
-  Require(static_cast<bool>(input), "replay read failed");
-  std::vector<Operation> result;
-  std::string line;
-  while (std::getline(input, line)) {
-    Operation operation{};
-    Require(line.find_first_not_of("0123456789 \t\r") == std::string::npos, "invalid replay characters");
-    std::istringstream row(line);
-    Require(bool(row >> operation.kind >> operation.a >> operation.b >> operation.value), "truncated replay row");
-    row >> std::ws;
-    Require(row.eof(), "extra replay operands");
-    Require(operation.kind < 7 && result.size() < 100000, "invalid replay operands");
-    result.push_back(operation);
-  }
-  Require(input.eof() && !input.bad() && !result.empty(), "empty or malformed replay");
-  return result;
-}
-
-// Delta debugging, followed by a deletion sweep to prove one-minimality. Only
-// the same observed mismatch is retained; infrastructure exceptions never count.
-std::vector<Operation> Minimize(std::vector<Operation> sequence, const std::string& mismatch) {
-  std::size_t partitions = 2;
-  while (sequence.size() >= 2) {
-    const std::size_t chunk_operations = (sequence.size() + partitions - 1) / partitions;
-    bool reduced = false;
-    for (std::size_t first_operation = 0; first_operation < sequence.size(); first_operation += chunk_operations) {
-      auto candidate = sequence;
-      const auto last_operation = std::min(first_operation + chunk_operations, candidate.size());
-      candidate.erase(candidate.begin() + first_operation, candidate.begin() + last_operation);
-      if (Run(candidate).mismatch == mismatch) {
-        sequence = std::move(candidate); partitions = 2; reduced = true; break;
-      }
-    }
-    if (!reduced) {
-      if (partitions >= sequence.size()) break;
-      partitions = std::min(partitions * 2, sequence.size());
-    }
-  }
-  for (std::size_t operation_count = 0; operation_count < sequence.size();) {
-    auto candidate = sequence; candidate.erase(candidate.begin() + operation_count);
-    if (Run(candidate).mismatch == mismatch) sequence = std::move(candidate);
-    else ++operation_count;
-  }
-  return sequence;
+void ReduceFailure(Sequence operations, RunResult& measured, const Options& options) {
+  if (options.report.empty() || measured.mismatch.empty() || measured.mismatch == "time-limit") return;
+  operations.resize(measured.operations);
+  measured.reduction = Minimize(std::move(operations), measured.mismatch, options.reduction, Run);
+  const auto& reduced = *measured.reduction;
+  WriteOperations(options.report + ".reduced.replay", reduced.best);
+  if (reduced.exhausted) std::printf("reduction=budget-exhausted attempts=%u retained=%zu\n",
+                                     reduced.attempts, reduced.best.size());
 }
 
 void WriteReport(const std::string& path, const std::vector<RunResult>& results,
@@ -468,8 +450,10 @@ void WriteReport(const std::string& path, const std::vector<RunResult>& results,
     const auto& result = results[seed_count];
     total_operations += result.operations; passed = passed && result.mismatch.empty();
     if (seed_count) output << ",\n";
-    output << "{\"seed\":\"0x" << std::hex << seeds[seed_count] << std::dec
-           << "\",\"operations\":" << result.operations << ",\"mismatches\":"
+    output << "{\"seed\":";
+    if (seeds[seed_count]) output << "\"0x" << std::hex << seeds[seed_count] << std::dec << '"';
+    else output << "null";
+    output << ",\"operations\":" << result.operations << ",\"mismatches\":"
            << (result.mismatch.empty() ? 0 : 1) << ",\"mismatch\":\"" << result.mismatch
            << "\",\"operation_counts\":{";
     for (unsigned category = 0; category < 6; ++category) {
@@ -490,7 +474,9 @@ void WriteReport(const std::string& path, const std::vector<RunResult>& results,
              << ",\"private_bytes\":" << sample.private_bytes
              << ",\"peak_working_set_bytes\":" << sample.peak_working_set_bytes << '}';
     }
-    output << "]}";
+    output << ']';
+    if (result.reduction) WriteReduction(output, *result.reduction);
+    output << '}';
   }
   output << "\n],\"total_ops\":" << total_operations << ",\"result\":\""
          << (passed ? "passed" : "failed") << "\",\"replay_minimization_negative_control\":"
@@ -502,18 +488,14 @@ void WriteReport(const std::string& path, const std::vector<RunResult>& results,
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string report, replay;
-  bool force_fail = false, self_test = false;
-  for (int argument_count = 1; argument_count < argc; ++argument_count) {
-    const std::string argument = argv[argument_count];
-    if (argument == "--report" && argument_count + 1 < argc) report = argv[++argument_count];
-    else if (argument == "--replay" && argument_count + 1 < argc) replay = argv[++argument_count];
-    else if (argument == "--force-fail") force_fail = true;
-    else if (argument == "--self-test") self_test = true;
-    else return 2;
-  }
-  if ((self_test && force_fail) || ((self_test || force_fail) && !replay.empty())) return 2;
   try {
+    const auto options = Parse(argc, argv);
+    const auto& report = options.report;
+    const auto& replay = options.replay;
+    const auto self_test = options.self_test;
+    const auto force_fail = options.force_fail;
+    const char* mode = self_test ? "self-test" : !replay.empty() ? "replay" :
+                       options.seed ? "custom" : "stress";
     // Probe report output before any expensive protocol work.
     if (!report.empty()) { std::ofstream probe(report, std::ios::binary); Require(bool(probe), "report open failed"); }
     std::vector<RunResult> results;
@@ -525,8 +507,19 @@ int main(int argc, char** argv) {
       operations.push_back({6, 0, 0, 0});
       const auto negative = Run(operations);
       Require(negative.mismatch == "document", "omitted-write mutant was not detected");
-      if (force_fail) { std::puts("RESULT FAIL omitted-write mutation detected"); return 1; }
-      auto minimal = Minimize(operations, negative.mismatch);
+      if (force_fail) {
+        if (!report.empty()) {
+          WriteOperations(report + ".original.replay", operations);
+          auto failure = negative;
+          ReduceFailure(std::move(operations), failure, options);
+          WriteReport(report, {failure}, {kSeeds[0]}, "negative-control", 0);
+        }
+        std::puts("RESULT FAIL omitted-write mutation detected");
+        return 1;
+      }
+      auto reduced = Minimize(operations, negative.mismatch, options.reduction, Run);
+      Require(!reduced.exhausted, "self-test reduction budget exhausted");
+      auto& minimal = reduced.best;
       Require(minimal.size() == 1 && minimal.front().kind == 6, "failure sequence was not one-minimal");
       if (!report.empty()) {
         WriteOperations(report + ".original.replay", operations);
@@ -550,12 +543,20 @@ int main(int argc, char** argv) {
       minimal.front().kind = 0;
       results.push_back(Run(minimal)); seeds.push_back(kSeeds[0]);
     } else if (!replay.empty()) {
-      results.push_back(Run(ReadOperations(replay))); seeds.push_back(kSeeds[0]);
+      auto operations = ReadOperations(replay);
+      results.push_back(Run(operations));
+      // The existing v2 gate requires the first seed for its known 1-row mutant.
+      const auto& op = operations.front();
+      const bool fixture = operations.size() == 1 && op.kind == 6 && !op.a && !op.b && !op.value;
+      seeds.push_back(fixture ? kSeeds[0] : 0);
+      ReduceFailure(std::move(operations), results.back(), options);
     } else {
-      // Warm up COM/TSF once so before/after resource samples exclude first-load effects.
-      Require(Run(Generate(kSeeds[0], 2000)).mismatch.empty(), "warmup failed");
-      for (const auto seed : kSeeds) {
-        auto operations = Generate(seed, 100000);
+      // Keep formal warm-up and five-seed resource sampling unchanged.
+      if (!options.seed) Require(Run(Generate(kSeeds[0], 2000)).mismatch.empty(), "warmup failed");
+      const auto run_seeds = options.seed ? std::vector<std::uint64_t>{options.seed}
+          : std::vector<std::uint64_t>(std::begin(kSeeds), std::end(kSeeds));
+      for (const auto seed : run_seeds) {
+        auto operations = Generate(seed, static_cast<std::size_t>(options.operations));
         // Preserve the exact failing input even if infrastructure or an
         // invariant assertion throws before a RunResult can be returned.
         if (!report.empty()) WriteOperations(report + ".seed-" + std::to_string(seeds.size() + 1) + ".replay", operations);
@@ -568,15 +569,14 @@ int main(int argc, char** argv) {
             measured.resource_samples.back().handles);
         if (!measured.mismatch.empty()) {
           if (!report.empty()) {
-            WriteReport(report, results, seeds, "stress", 0);
-            WriteOperations(report + ".minimal.replay", Minimize(operations, measured.mismatch));
+            WriteReport(report, results, seeds, mode, 0);
+            ReduceFailure(std::move(operations), results.back(), options);
           }
           break;
         }
       }
     }
-    if (!report.empty()) WriteReport(report, results, seeds,
-        self_test ? "self-test" : replay.empty() ? "stress" : "replay", malformed_replays_rejected);
+    if (!report.empty()) WriteReport(report, results, seeds, mode, malformed_replays_rejected);
     for (const auto& result : results) {
       if (!result.mismatch.empty()) {
         std::printf("RESULT FAIL %s\n", result.mismatch.c_str());
