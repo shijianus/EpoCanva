@@ -25,7 +25,11 @@ target_compile_features(epocanva_editor_reference_tests PRIVATE cxx_std_17)
 target_compile_definitions(epocanva_editor_reference_tests PRIVATE
   UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 target_compile_options(epocanva_editor_reference_tests PRIVATE /utf-8 /permissive- /W4 /EHsc)
-target_link_libraries(epocanva_editor_reference_tests PRIVATE ole32 oleaut32 uuid user32 psapi)
+# This test also builds under the standalone Windows bridge project.
+if(NOT TARGET epocanva_unicode)
+  add_subdirectory("${_editor_root}/engine/unicode" "${CMAKE_CURRENT_BINARY_DIR}/unicode")
+endif()
+target_link_libraries(epocanva_editor_reference_tests PRIVATE epocanva_unicode ole32 oleaut32 uuid user32 psapi)
 set_target_properties(epocanva_editor_reference_tests PROPERTIES CXX_EXTENSIONS OFF)
 
 add_test(NAME editor.reference_model.stress COMMAND epocanva_editor_reference_tests

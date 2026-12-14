@@ -1,0 +1,33 @@
+{
+  "manifest_kind": "third-party data source lock",
+  "name": "Unicode Character Database (grapheme segmentation inputs)",
+  "generated_at_utc": "2026-12-14T09:25:19Z",
+  "release": {"version": "18.0.0", "tag": "final-18.0-20260916"},
+  "official_repository": "https://github.com/unicode-org/unicodetools",
+  "pinned_commit": "e1521a0131d620999682a1f101252ad4b6024c7c",
+  "declared_submodules": [],
+  "acquisition": {
+    "method": "Manual HTTPS download for offline generation only",
+    "url": "https://www.unicode.org/Public/18.0.0/ucd/UCD.zip",
+    "sha256": "7b3e555514060b92290d154f53655c5eb0fa62b16eb04c03434ff72d1a66a0d8"
+  },
+  "verification": {
+    "method": "All four members compared byte for byte with unicodetools/data/ucd/dev/ at the pinned final tag. No signature claim.",
+    "members_sha256": {
+      "auxiliary/GraphemeBreakProperty.txt": "0839dcb79e4ac639ecd538b1abf7c9d22e3f9dd265b7e182d33627aa4d75b45a",
+      "emoji/emoji-data.txt": "80d00f8e616a0ef27fd6b8de3b758c06383b5d917e2977709578e68baf733bf1",
+      "DerivedCoreProperties.txt": "09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9",
+      "auxiliary/GraphemeBreakTest.txt": "b0cf047ee94485bbdc846de2b902f5f8a815f6b674f9d04223cddadd91c9df31"
+    },
+    "generated_table_sha256": "a691dc583a7619612b9dd87db8538f8bb422c328d1195daf50c2d5e11c6d48c6",
+    "specification": "https://www.unicode.org/reports/tr29/tr29-49.html",
+    "specification_sha256": "60fb49ee640a154d9e40468306c6b283edcef73be3af5ede778107b4787bdec8"
+  },
+  "license_evidence": {
+    "spdx": "Unicode-3.0",
+    "url": "https://www.unicode.org/license.txt",
+    "path": "data/unicode/LICENSE.txt",
+    "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
+    "obligation": "Include the full copyright and permission notice with copies or associated documentation, including distributions of the compiled data."
+  }
+}
