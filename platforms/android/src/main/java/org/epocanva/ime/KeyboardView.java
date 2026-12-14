@@ -135,7 +135,7 @@ final class KeyboardView extends LinearLayout {
         candidates.removeAllViews();
         strip.scrollTo(0, 0);
         EditorSession bound = editor;
-        if (bound == null) return;
+        if (bound == null || !bound.active()) return;
         EditorSession.Menu menu = bound.menu();
         if (menu == null || menu.count() == 0) {
             TextView hint = new TextView(getContext());
@@ -152,7 +152,9 @@ final class KeyboardView extends LinearLayout {
             candidate.setTypeface(Typeface.DEFAULT, literal ? Typeface.BOLD : Typeface.NORMAL);
             candidate.setPadding(dp(14), 0, dp(14), 0);
             candidate.setOnClickListener(view -> {
-                if (editor == bound && bound.choose(menu, selected)) render();
+                if (editor != bound || menu != bound.menu()) return;
+                bound.choose(menu, selected);
+                if (editor == bound) render();
             });
             candidates.addView(candidate, new LayoutParams(LayoutParams.WRAP_CONTENT, dp(42)));
         }

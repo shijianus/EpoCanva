@@ -62,16 +62,28 @@ public final class EpoInputMethod extends InputMethodService {
     private final class Binding implements EditorSession.Host {
         final InputConnection connection;
         final EditorInfo info;
+        // Keep only the expected caret in UTF-16 code units, never host text.
+        // This is used to invalidate stale suggestions, never to address a write.
+        int expectedUtf16;
+        boolean awaitingSelection;
+        boolean foreignComposition;
         Binding(InputConnection connection, EditorInfo info) {
             this.connection = connection;
             this.info = info;
+            expectedUtf16 = info.initialSelStart;
         }
-        @Override public boolean current() {
+        boolean bound() {
             return binding == this && !destroyed && connection != null && getCurrentInputStarted()
                     && getCurrentInputConnection() == connection && getCurrentInputEditorInfo() == info;
         }
+        @Override public boolean current() { return bound() && !foreignComposition; }
         @Override public boolean commit(String text) {
-            return current() && connection.commitText(text, 1);
+            if (!current()) return false;
+            if (editor.predictive() && expectedUtf16 >= 0 && expectedUtf16 <= Integer.MAX_VALUE - text.length()) {
+                expectedUtf16 += text.length();
+                awaitingSelection = true;
+            }
+            return connection.commitText(text, 1);
         }
         @Override public boolean backspace() {
             // InputConnection supplies no lock over a full document snapshot.
@@ -91,17 +103,6 @@ public final class EpoInputMethod extends InputMethodService {
         }
     }
 
-    // Positive allow-list. Passwords (including visible and web), PIN, numeric
-    // codes, unknown variations and fields opting out all stay on direct input.
-    private static boolean normal(EditorInfo info) {
-        int type = info.inputType;
-        return (type & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT
-                && (type & InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_NORMAL
-                && (type & (InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_AUTO_COMPLETE)) == 0
-                && (info.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) == 0
-                && info.initialSelStart >= 0 && info.initialSelStart == info.initialSelEnd;
-    }
-
     private void reset() {
         binding = null;
         if (editor != null) editor.close();
@@ -114,7 +115,8 @@ public final class EpoInputMethod extends InputMethodService {
         InputConnection connection = getCurrentInputConnection();
         if (info == null || connection == null || destroyed) return;
         binding = new Binding(connection, info);
-        editor = new EditorSession(binding, allowSuggestions && normal(info));
+        editor = new EditorSession(binding, allowSuggestions && FieldPolicy.normal(
+                info.inputType, info.imeOptions, info.initialSelStart, info.initialSelEnd));
         editor.attach(runtime);
         if (keyboard != null) keyboard.bind(editor);
     }
@@ -125,18 +127,28 @@ public final class EpoInputMethod extends InputMethodService {
     }
     @Override public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
-        if (binding == null || !binding.current()) bind(info, true);
+        if (binding == null || !binding.bound()) bind(info, true);
     }
     @Override public void onUpdateSelection(int oldStartUtf16, int oldEndUtf16,
             int startUtf16, int endUtf16, int composingStartUtf16, int composingEndUtf16) {
         super.onUpdateSelection(oldStartUtf16, oldEndUtf16, startUtf16, endUtf16,
                 composingStartUtf16, composingEndUtf16);
-        if (binding == null || !binding.current()) return;
-        boolean valid = startUtf16 >= 0 && startUtf16 == endUtf16
-                && composingStartUtf16 == -1 && composingEndUtf16 == -1;
-        if (!valid || (editor.menu() != null && !editor.menu().preedit().isEmpty()
-                && (oldStartUtf16 != startUtf16 || oldEndUtf16 != endUtf16))) {
+        if (binding == null || !binding.bound()) return;
+        if (FieldPolicy.foreignComposition(composingStartUtf16, composingEndUtf16)) {
+            binding.foreignComposition = true;
+            editor.close();
+            refresh();
+            return;
+        }
+        boolean valid = startUtf16 >= 0 && startUtf16 == endUtf16;
+        boolean expected = valid && binding.awaitingSelection && binding.expectedUtf16 == startUtf16;
+        boolean moved = oldStartUtf16 != startUtf16 || oldEndUtf16 != endUtf16;
+        if (binding.foreignComposition || !valid || (moved && !expected && editor.predictive())) {
             bind(binding.info, valid);
+        }
+        if (binding != null) {
+            binding.awaitingSelection = false;
+            binding.expectedUtf16 = valid ? startUtf16 : -1;
         }
     }
     // The default finish callbacks call finishComposingText on the host. We

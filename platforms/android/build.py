@@ -58,7 +58,8 @@ def build(abi):
 def replay():
     classes = OUT / 'classes'
     classes.mkdir(exist_ok=True)
-    run('javac', '-encoding', 'UTF-8', '-d', classes, JAVA / 'NativeBridge.java',
+    run('javac', '-encoding', 'UTF-8', '-cp', SDK / 'platforms/android-35/android.jar',
+        '-d', classes, JAVA / 'NativeBridge.java', JAVA / 'FieldPolicy.java',
         JAVA / 'EditorSession.java', ANDROID / 'tests/Replay.java')
     library = OUT / 'host/Release' if os.name == 'nt' else OUT / 'host'
     run('java', '-Xcheck:jni', '-XX:ErrorFile=' + str(OUT / 'tmp/hs_err_pid%p.log'),
@@ -76,7 +77,7 @@ def apk():
     os.environ.update(ANDROID_HOME=str(SDK), ANDROID_USER_HOME=str(OUT / 'android-home'),
                       GRADLE_USER_HOME=str(OUT / 'gradle'))
     run(gradle, '--no-daemon', '--offline', '--max-workers=4', '--console=plain',
-        '--project-cache-dir', OUT / 'project-cache', '-p', ANDROID, 'assembleDebug')
+        '--project-cache-dir', OUT / 'project-cache', '-p', ANDROID, 'assembleDebug', 'assembleDebugAndroidTest')
     artifact, = (OUT / 'app/outputs/apk/debug').glob('*.apk')
     print(artifact, 'SHA256', hashlib.sha256(artifact.read_bytes()).hexdigest())
 

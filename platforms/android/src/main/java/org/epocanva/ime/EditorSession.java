@@ -51,10 +51,18 @@ final class EditorSession implements AutoCloseable {
         return true;
     }
 
+    // A rejected or uncertain write retires this binding. Never retry it,
+    // including a subsequent key delivered before Android's finish callback.
+    private boolean completed(boolean accepted) {
+        if (accepted && active()) return true;
+        close();
+        return false;
+    }
+
     boolean type(String letter) {
         if (!active()) return false;
         // No model, sensitive, or unclassified: never even buffer the key.
-        if (!predictive()) return host.commit(letter);
+        if (!predictive()) return completed(host.commit(letter));
         return publish(raw() + letter);
     }
 
@@ -63,7 +71,7 @@ final class EditorSession implements AutoCloseable {
         String text = raw();
         if (text.isEmpty()) {
             menu = null;
-            return host.backspace();
+            return completed(host.backspace());
         }
         int keepUtf16 = NativeBridge.previous(text);
         if (keepUtf16 < 0 || keepUtf16 >= text.length()) return false;
@@ -93,9 +101,12 @@ final class EditorSession implements AutoCloseable {
             accepted = active() && host.commit(text[0] + suffix);
         } finally {
             // A reentrant start/finish may have already destroyed this session.
-            if (!closed) NativeBridge.ack(session, generation, token[0], accepted && active());
+            if (!closed) {
+                int status = NativeBridge.ack(session, generation, token[0], accepted && active());
+                if (status != NativeBridge.OK || !accepted || !active()) close();
+            }
         }
-        if (!accepted || !active()) return false;
+        if (!completed(accepted)) return false;
         if (suffix.equals(" ")) publish("");
         return true;
     }
@@ -105,8 +116,8 @@ final class EditorSession implements AutoCloseable {
         // Row zero of a non-empty preedit is always the explicit literal.
         if (!raw().isEmpty()) return select(menu, 0, symbol);
         menu = null;
-        if (!host.commit(symbol)) return false;
-        if (predictive() && active() && symbol.equals(" ")) publish("");
+        if (!completed(host.commit(symbol))) return false;
+        if (predictive() && symbol.equals(" ")) publish("");
         return true;
     }
 
@@ -114,7 +125,7 @@ final class EditorSession implements AutoCloseable {
         if (!active()) return false;
         if (!raw().isEmpty() && !select(menu, 0, "")) return false;
         menu = null;
-        return active() && host.enter();
+        return active() && completed(host.enter());
     }
 
     @Override public void close() {

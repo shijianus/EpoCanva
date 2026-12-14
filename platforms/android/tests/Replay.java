@@ -2,6 +2,8 @@ package org.epocanva.ime;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import static android.text.InputType.*;
+import static android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
 import static org.epocanva.ime.NativeBridge.*;
 
 /** Real JNI and product data. Host models editor acceptance only, never Android IPC. */
@@ -23,8 +25,8 @@ public final class Replay {
             if (onWrite != null) onWrite.run();
             return accept;
         }
-        public boolean backspace() { ++deletes; return true; }
-        public boolean enter() { ++enters; return true; }
+        public boolean backspace() { ++deletes; return accept; }
+        public boolean enter() { ++enters; return accept; }
     }
 
     private static void bridge(long runtime) throws Exception {
@@ -107,8 +109,30 @@ public final class Replay {
             current.accept = false;
             check(second.type("a") && !second.enter() && current.enters == 0);
             current.accept = true;
+            check(!second.type("b") && !second.enter() && !second.backspace());
+            check(current.writes == 2 && current.deletes == 0 && current.enters == 0);
+        }
+        try (EditorSession rebound = new EditorSession(current, true)) {
+            rebound.attach(runtime);
             current.onWrite = () -> current.valid = false;
-            check(second.type("b") && !second.enter() && current.enters == 0);
+            check(rebound.type("b") && !rebound.enter() && current.enters == 0);
+            current.valid = true;
+            check(!rebound.type("c") && current.writes == 3);
+        }
+        for (int operation = 0; operation < 4; ++operation) {
+            Field rejected = new Field();
+            rejected.accept = false;
+            try (EditorSession directOnly = new EditorSession(rejected, false)) {
+                check(!switch (operation) {
+                    case 0 -> directOnly.type("a");
+                    case 1 -> directOnly.separator(" ");
+                    case 2 -> directOnly.enter();
+                    default -> directOnly.backspace();
+                });
+                rejected.accept = true;
+                check(!directOnly.type("b") && !directOnly.active());
+                check(rejected.writes + rejected.enters + rejected.deletes == 1);
+            }
         }
         Field direct = new Field();
         try (EditorSession sensitive = new EditorSession(direct, false)) {
@@ -123,7 +147,31 @@ public final class Replay {
         System.out.println("PASS editor replay, prediction, selection, failed writes, old-field isolation, direct input");
     }
 
+    private static void fields() {
+        check(!FieldPolicy.foreignComposition(-1, -1));
+        check(FieldPolicy.foreignComposition(0, 4));
+        check(FieldPolicy.foreignComposition(-1, 4));
+        check(FieldPolicy.foreignComposition(0, -1));
+        check(FieldPolicy.normal(TYPE_CLASS_TEXT, 0, 0, 0));
+        check(FieldPolicy.normal(TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_MULTI_LINE, 0, 5, 5));
+        for (int type : new int[] { TYPE_NULL, TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD,
+                TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+                TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_WEB_PASSWORD,
+                TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+                TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+                TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_AUTO_COMPLETE,
+                TYPE_CLASS_NUMBER | TYPE_NUMBER_VARIATION_PASSWORD, TYPE_CLASS_NUMBER,
+                TYPE_CLASS_PHONE, TYPE_CLASS_DATETIME }) {
+            check(!FieldPolicy.normal(type, 0, 0, 0));
+        }
+        check(!FieldPolicy.normal(TYPE_CLASS_TEXT, IME_FLAG_NO_PERSONALIZED_LEARNING, 0, 0));
+        check(!FieldPolicy.normal(TYPE_CLASS_TEXT, 0, -1, -1));
+        check(!FieldPolicy.normal(TYPE_CLASS_TEXT, 0, 0, 1));
+        System.out.println("PASS SDK field classification, opt-out, unknown and noncollapsed selection");
+    }
+
     public static void main(String[] args) throws Exception {
+        fields();
         Path assets = Path.of(args[0]);
         long[] runtime = new long[1];
         check(create(null, null, runtime) == RESOURCE && runtime[0] == 0);

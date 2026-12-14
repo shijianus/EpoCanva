@@ -63,8 +63,13 @@ def prepare = tasks.register('prepareEnglishAssets') {
             if (!new File(libs, abi + '/libepocanva_ime.so').isFile())
                 throw new GradleException('Run build.py native first')
         }
+        def license = new File(repo, 'data/unicode/LICENSE.txt')
+        def unicode = new groovy.json.JsonSlurper().parse(new File(repo, 'data/manifests/unicode-grapheme.sources.json'))
+        if (java.security.MessageDigest.getInstance('SHA-256').digest(license.bytes).encodeHex().toString() !=
+                unicode.license_evidence.sha256) throw new GradleException('Mismatched Unicode license')
         project.sync {
             into packagedAssets
+            from(license) { into 'data/unicode' }
             verified.each { name, resource ->
                 from(resource) { into(new File(name).parent ?: '.') }
             }
