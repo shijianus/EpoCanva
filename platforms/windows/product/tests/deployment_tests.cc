@@ -123,6 +123,8 @@ ChildResult ReadChildResult(const std::filesystem::path& result, DWORD wait_resu
   return parsed;
 }
 
+bool WaitForFile(const std::filesystem::path& path, DWORD timeout_ms);
+
 int RunChildMain(const std::filesystem::path& user_root,
                  const std::filesystem::path& artifact,
                  const std::filesystem::path& result, DWORD hold_ms, bool runtime_lease) {
@@ -157,11 +159,11 @@ int RunChildMain(const std::filesystem::path& user_root,
     text += "requested=0\ncompleted=1\nfingerprint=" + fingerprint + "\n";
     WriteText(result, text);
     WriteText(result.wstring() + L".ready", "ready=1\n");
-    if (hold_ms > 0) {
-      ::Sleep(hold_ms);
-    }
+    // Hold the lease until the parent has actually checked deferral. Timing out
+    // without that acknowledgement is a failure, even if the record exists.
+    const bool released = WaitForFile(result.wstring() + L".release", hold_ms);
     ::CloseHandle(static_cast<HANDLE>(lease_lock));
-    return 0;
+    return released ? 0 : 8;
   }
   if (hold_ms > 0) {
     ::Sleep(hold_ms);
@@ -355,7 +357,9 @@ void TestRuntimeLease(const std::filesystem::path& run_root) {
   std::cout << "runtime lease and deferred deployment\n";
   const std::filesystem::path user_root = run_root / L"runtime-user";
   const std::filesystem::path seed_result = run_root / L"runtime-seed.txt";
-  const std::filesystem::path holder_result = run_root / L"runtime-holder.txt";
+  // ResetUserRoot clears this run's handshake files, including stale .ready
+  // and .release markers left behind by an interrupted run.
+  const std::filesystem::path holder_result = user_root / L"runtime-holder.txt";
   const std::filesystem::path plain_result = run_root / L"runtime-plain.txt";
   const std::filesystem::path deferred_result = run_root / L"runtime-deferred.txt";
   const std::filesystem::path deploy_result = run_root / L"runtime-deploy.txt";
@@ -402,10 +406,16 @@ void TestRuntimeLease(const std::filesystem::path& run_root) {
   Check(seeded.exited_zero && seeded.requested && !Exists(paths.deploy_marker_file),
         "runtime: the seed deployment is recorded and the marker retired");
 
+  const std::filesystem::path ready = holder_result.wstring() + L".ready";
+  const std::filesystem::path release = holder_result.wstring() + L".release";
+  if (Exists(ready) || Exists(release) || Exists(holder_result)) {
+    Check(false, "runtime: no stale lease acknowledgement or result");
+    return;
+  }
   PROCESS_INFORMATION holder = {};
   Check(RunChild(exe, user_root, artifact, holder_result, 8000, true, &holder),
         "runtime: the holder child launches");
-  const bool holder_ready = WaitForFile(holder_result.wstring() + L".ready", 30000);
+  const bool holder_ready = WaitForFile(ready, 30000);
   Check(holder_ready, "runtime: the holder acquired its runtime lease");
   if (!holder_ready) {
     (void)WaitForProcess(&holder, &seed_code, 30000);
@@ -457,10 +467,17 @@ void TestRuntimeLease(const std::filesystem::path& run_root) {
   Check(during.find(deferral.fingerprint) == std::string::npos,
         "runtime: no new fingerprint is recorded before the deployment ran");
 
-  DWORD holder_code = 1;
-  Check(WaitForProcess(&holder, &holder_code, 30000), "runtime: the holder exits");
-  const ChildResult held = ReadChildResult(holder_result, WAIT_OBJECT_0, holder_code);
-  Check(held.exited_zero && !held.requested, "runtime: the holder never deployed");
+  Check(::WaitForSingleObject(holder.hProcess, 0) == WAIT_TIMEOUT,
+        "runtime: holder stayed alive throughout the deferral checks");
+  WriteText(release, "release=1");
+  Check(Exists(release), "runtime: parent signalled the release");
+  DWORD holder_code = STILL_ACTIVE;
+  const bool holder_exited = WaitForProcess(&holder, &holder_code, 30000);
+  Check(holder_exited, "runtime: the holder exits");
+  const ChildResult held = ReadChildResult(
+      holder_result, holder_exited ? WAIT_OBJECT_0 : WAIT_TIMEOUT, holder_code);
+  Check(held.exited_zero && held.completed && !held.requested,
+        "runtime: the holder never deployed, exit=" + std::to_string(holder_code));
 
   PROCESS_INFORMATION deployed = {};
   Check(RunChild(exe, user_root, artifact, deploy_result, 0, false, &deployed),

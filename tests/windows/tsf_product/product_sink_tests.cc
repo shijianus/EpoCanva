@@ -5325,7 +5325,8 @@ bool RunSuggestionResyncCase(const std::filesystem::path& stage,
   std::string error;
   SeamCounters counters = {};
   LocalCheck(seam.usable(), "resync: controlled seam available");
-  LocalCheck(ReadyToType(*test_case.host, sink, context, kEngineReadinessBudgetMs),
+  LocalCheck(ReadyToType(*test_case.host, sink, context, kEngineReadinessBudgetMs,
+                         nullptr, StartupFocus::kRestoreOwned),
              "resync: the engine path is ready");
 
   // One long token, sent without pumping, overflows the bounded suggestion queue and makes
@@ -6687,7 +6688,8 @@ int main(int argc, char** argv) {
   g_maintain_prediction_focus = mode == "multilingual-prediction" || mode == "binding-stress" ||
                                 mode == "candidate" || mode == "pressure" ||
                                 mode == "unload-contract";
-  g_trace_host_focus = g_maintain_prediction_focus || mode == "input";
+  g_trace_host_focus = g_maintain_prediction_focus || mode == "input" ||
+                       mode == "suggestion-resync";
   if (product_dll.empty() || rime_dll.empty() || data_dir.empty() ||
       lexicon.empty() || run_root.empty() || !run_root.is_absolute()) {
     std::cout

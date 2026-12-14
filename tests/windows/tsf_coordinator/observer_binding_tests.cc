@@ -932,10 +932,29 @@ int RunObservedComposeRetirementUncertain(const Options& options) {
   if (doc_b == nullptr) {
     return Finish();
   }
+  // Keep the real HWND associated with the document under test. A delayed
+  // WM_SETFOCUS must not select TSF's implicit document during the fault.
+  auto* manager = env.host->thread_manager_for_test();
+  const HWND window = oct::TestThreadFocusWindow();
+  ITfDocumentMgr* previous = nullptr;
+  const HRESULT associated = oct::AssociateDocumentFocus(
+      manager, window, env.doc_a->document_manager_for_test(), &previous);
+  Check(SUCCEEDED(associated), "compose-uncertain: associated document A", "");
+  if (FAILED(associated)) return Finish();
+  const auto restore_association = [&]() {
+    ITfDocumentMgr* replaced = nullptr;
+    const HRESULT restored = oct::AssociateDocumentFocus(manager, window, previous, &replaced);
+    oct::ReleaseAssociatedDocumentManager(replaced);
+    oct::ReleaseAssociatedDocumentManager(previous);
+    Check(SUCCEEDED(restored), "compose-uncertain: restored window association", "");
+  };
   if (!FinishWiring(&env, *harness.executor, "epocanva_test_english", 30000,
                     "observed-compose-uncertain")) {
+    restore_association();
     return Finish();
   }
+  Check(::GetFocus() == window && oct::IsDocumentFocused(*env.host, env.doc_a),
+        "compose-uncertain: A owns focus before the write", "");
   env.doc_a->store()->SetMutationFault(MutationFault::kEUnexpectedAfterMutation);
   {
     const ex::TextKey h = Letter(L'h');
@@ -948,6 +967,12 @@ int RunObservedComposeRetirementUncertain(const Options& options) {
   env.doc_a->store()->SetMutationFault(MutationFault::kNone);
   const auto before = env.doc_a->diagnostics().store;
 
+  ITfDocumentMgr* replaced_a = nullptr;
+  const HRESULT switched = oct::AssociateDocumentFocus(
+      manager, window, doc_b->document_manager_for_test(), &replaced_a);
+  Check(SUCCEEDED(switched) && replaced_a != nullptr,
+        "compose-uncertain: associated document B", "");
+  oct::ReleaseAssociatedDocumentManager(replaced_a);
   oct::FocusCallResult focus;
   Check(oct::SetThreadFocus(*env.host, doc_b, &focus, &env.error),
         "compose-uncertain: real SetFocus moved to B", env.error);
@@ -992,6 +1017,7 @@ int RunObservedComposeRetirementUncertain(const Options& options) {
                "compose-uncertain: B's input resumed on the independent document");
   CheckDocText(doc_b->text_utf16(), L"x",
                "compose-uncertain: only B received the key");
+  restore_association();
   return Finish();
 }
 
