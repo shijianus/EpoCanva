@@ -1,0 +1,7 @@
+add_library(epocanva_unicode STATIC boundary_map.cc editing.cc)
+target_include_directories(epocanva_unicode PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
+target_compile_features(epocanva_unicode PUBLIC cxx_std_17)
+set_target_properties(epocanva_unicode PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+if(TARGET epocanva_strict)
+  target_link_libraries(epocanva_unicode PRIVATE epocanva_strict)
+endif()
