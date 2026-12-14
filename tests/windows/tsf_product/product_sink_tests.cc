@@ -2407,17 +2407,27 @@ bool RunExternalEditCase(const Paths& paths) {
   // focused-document slot without synthesizing observer callbacks or input.
   // An associated HWND can immediately restore TSF focus. First release our
   // own thread window, then verify that neither focus path still has a target.
+  const auto recovery_deadline = ::GetTickCount64() + 10000;
   if (::GetFocus() == test_case.focus_window) {
     epocanva::tsf::context::test::ClearTestThreadFocus();
   }
+  // WM_KILLFOCUS and TSF's focus notification can land in different turns of
+  // this STA. Drain the notification within the existing recovery budget.
+  PumpSlice(*test_case.host, 20);
   const auto clear_hr = test_case.host->thread_manager_for_test()->SetFocus(nullptr);
-  const auto lost = TraceHostFocus("external-edit-cleared", test_case.host, context,
-                                   test_case.focus_window);
+  auto lost = TraceHostFocus("external-edit-cleared", test_case.host, context,
+                             test_case.focus_window);
+  while (lost.win32_focus == nullptr && lost.manager_matches() && lost.top_matches() &&
+         RemainingMs(recovery_deadline) > 20) {
+    PumpSlice(*test_case.host, 20);
+    lost = TraceHostFocus("external-edit-focus-notification", test_case.host, context,
+                          test_case.focus_window, &lost, false);
+  }
   LocalCheck(SUCCEEDED(clear_hr) && lost.win32_focus == nullptr &&
                  lost.focus_hr == S_FALSE && !lost.has_focused_manager,
              "external edit: controlled TSF document focus was cleared");
-  LocalCheck(ReadyToType(*test_case.host, sink, context, 10000, nullptr,
-                         StartupFocus::kRestoreOwned),
+  LocalCheck(ReadyToType(*test_case.host, sink, context, RemainingMs(recovery_deadline),
+                         nullptr, StartupFocus::kRestoreOwned),
              "external edit: recovered the original controlled document");
   LocalCheck(test_case.doc->text_utf16() == reference.text,
              "external edit: focus recovery preserved the full document");
@@ -6672,7 +6682,11 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
-  g_maintain_prediction_focus = mode == "multilingual-prediction" || mode == "binding-stress";
+  // These positive cases require the same controlled document between
+  // subcases. The focus-switch and external-edit assertions must observe loss.
+  g_maintain_prediction_focus = mode == "multilingual-prediction" || mode == "binding-stress" ||
+                                mode == "candidate" || mode == "pressure" ||
+                                mode == "unload-contract";
   g_trace_host_focus = g_maintain_prediction_focus || mode == "input";
   if (product_dll.empty() || rime_dll.empty() || data_dir.empty() ||
       lexicon.empty() || run_root.empty() || !run_root.is_absolute()) {
