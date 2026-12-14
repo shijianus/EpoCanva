@@ -1,5 +1,6 @@
 #include "epocanva_engine.h"
 #include "rime_runtime.h"
+#include "text_encoding.h"
 
 #include <algorithm>
 #include <atomic>
@@ -298,12 +299,18 @@ void LegacyParity(const Inputs& input, const char* schema, const char* keys,
   const auto started = runtime.Start(options);
   Check(started == legacy::RuntimeStartStatus::kOk, "legacy parity starts same prepared runtime");
   if (started != legacy::RuntimeStartStatus::kOk) return;
+  const auto info = runtime.Info();
+  Check(info.librime_version == "1.17.0" && fs::equivalent(info.loaded_dll_path, options.rime_dll_path),
+        "legacy parity loads the pinned Rime version from the same DLL");
   auto opened = runtime.CreateSession(schema);
   Check(opened.status == legacy::SessionCreateStatus::kOk && opened.session,
         "legacy parity opens same actual schema");
   if (opened.session) {
     const auto Utf8 = [](const std::u16string& utf16_code_units) {
-      return fs::path(utf16_code_units).u8string();
+      const std::wstring native(utf16_code_units.begin(), utf16_code_units.end());
+      auto converted = epocanva::windows::text::ConvertUtf16CodeUnitsToUtf8Bytes(native);
+      Check(converted.ok(), "legacy parity requires well-formed UTF-16 code units");
+      return converted.utf8_bytes;
     };
     std::vector<bool> handled;
     for (const char* key = keys; *key; ++key) {
@@ -339,7 +346,12 @@ void LegacyParity(const Inputs& input, const char* schema, const char* keys,
     }
     Check(opened.session->Close() == legacy::SessionCloseStatus::kOk, "legacy parity closes session");
   }
+  Check(runtime.ApiCounts().balanced() && runtime.live_session_count() == 0,
+        "legacy parity releases all sessions and acquired data");
   Check(runtime.Shutdown() == legacy::RuntimeShutdownStatus::kOk, "legacy parity shuts down runtime");
+  const auto stopped = runtime.Info();
+  Check(!stopped.initialized && stopped.initialize_calls == 1 && stopped.finalize_calls == 1,
+        "legacy parity pairs runtime initialization and finalization");
 }
 
 int Finish() {
@@ -745,6 +757,7 @@ int wmain(int argc, wchar_t** argv) {
     if (input.mode == "parity") {
       const auto parts = ReadAbiParity(engine, "epocanva_test_english", "Hel");
       const auto spelling = ReadAbiParity(engine, "epocanva_spell_english", "helo");
+      Balanced(Info(engine, &input.dll));
       Status(epocanva_engine_close(engine), EPOCANVA_OK, "parity releases ABI runtime first");
       LegacyParity(input, "epocanva_test_english", "Hel", parts);
       LegacyParity(input, "epocanva_spell_english", "helo", spelling);

@@ -30,7 +30,7 @@
                     },
                     {
                         "path":  "tests/engine_abi/CMakeLists.txt",
-                        "sha256":  "9d9d862a0e189aa80c546c5ca8eef61cf6e33d591342bf8e15e6931ae16e19a3"
+                        "sha256":  "572778b6a9482b27cad8e2842811fce1a69c3279f2d90fadd3da1b090527fc31"
                     },
                     {
                         "path":  "tests/english_core/CMakeLists.txt",
@@ -739,7 +739,7 @@
                                          "WORKING_DIRECTORY":  "{BUILD}/engine_abi_tests"
                                      },
                       "defined_in":  "tests/engine_abi/CMakeLists.txt",
-                      "line":  75
+                      "line":  80
                   },
                   {
                       "name":  "engine_abi.contracts",
@@ -767,7 +767,35 @@
                                          "WORKING_DIRECTORY":  "{BUILD}/engine_abi_tests"
                                      },
                       "defined_in":  "tests/engine_abi/CMakeLists.txt",
-                      "line":  75
+                      "line":  80
+                  },
+                  {
+                      "name":  "engine_abi.legacy_parity",
+                      "command":  [
+                                      "{TOOL:cmake.exe}",
+                                      "-DEXE={BUILD}/engine_abi_tests/Release/engine_abi_tests.exe",
+                                      "-DCASE=legacy_parity",
+                                      "-DEXPECTED_EXIT=0",
+                                      "-DMARKER=RESULT PASS",
+                                      "-DMARKER_POLICY=require",
+                                      "-DRIME_DLL={REPO}/build/librime-english/rime/install/lib/rime.dll",
+                                      "-DEXPECTED_RIME_SHA256=fcd61cc5005517a6a57b893e9e73c8ca8ec38f08dd02ab5d41536ed8687437a9",
+                                      "-DPASS_ARGS=--mode;parity;--rime-dll;{REPO}/build/librime-english/rime/install/lib/rime.dll;--repo;{REPO};--run-root;{BUILD}/engine_abi_tests/run/legacy_parity",
+                                      "-DTIMEOUT_SECONDS=180",
+                                      "-P",
+                                      "{REPO}/tests/engine_abi/assert_current_rime.cmake"
+                                  ],
+                      "properties":  {
+                                         "LABELS":  [
+                                                        "abi",
+                                                        "engine",
+                                                        "real-rime"
+                                                    ],
+                                         "TIMEOUT":  210.0,
+                                         "WORKING_DIRECTORY":  "{BUILD}/engine_abi_tests"
+                                     },
+                      "defined_in":  "tests/engine_abi/CMakeLists.txt",
+                      "line":  80
                   },
                   {
                       "name":  "engine_abi.missing_dll",
@@ -795,7 +823,7 @@
                                          "WORKING_DIRECTORY":  "{BUILD}/engine_abi_tests"
                                      },
                       "defined_in":  "tests/engine_abi/CMakeLists.txt",
-                      "line":  75
+                      "line":  80
                   },
                   {
                       "name":  "engine_abi.privacy_can_fail",
@@ -823,7 +851,7 @@
                                          "WORKING_DIRECTORY":  "{BUILD}/engine_abi_tests"
                                      },
                       "defined_in":  "tests/engine_abi/CMakeLists.txt",
-                      "line":  75
+                      "line":  80
                   },
                   {
                       "name":  "engine_abi.pure_c",
@@ -842,7 +870,7 @@
                                          "WORKING_DIRECTORY":  "{BUILD}/engine_abi_tests"
                                      },
                       "defined_in":  "tests/engine_abi/CMakeLists.txt",
-                      "line":  91
+                      "line":  97
                   },
                   {
                       "name":  "engine_abi.pure_c_can_fail",
@@ -861,7 +889,7 @@
                                          "WORKING_DIRECTORY":  "{BUILD}/engine_abi_tests"
                                      },
                       "defined_in":  "tests/engine_abi/CMakeLists.txt",
-                      "line":  95
+                      "line":  101
                   },
                   {
                       "name":  "engine_abi.stale_candidate_can_fail",
@@ -889,7 +917,7 @@
                                          "WORKING_DIRECTORY":  "{BUILD}/engine_abi_tests"
                                      },
                       "defined_in":  "tests/engine_abi/CMakeLists.txt",
-                      "line":  75
+                      "line":  80
                   },
                   {
                       "name":  "engine_abi.utf_can_fail",
@@ -917,7 +945,7 @@
                                          "WORKING_DIRECTORY":  "{BUILD}/engine_abi_tests"
                                      },
                       "defined_in":  "tests/engine_abi/CMakeLists.txt",
-                      "line":  75
+                      "line":  80
                   },
                   {
                       "name":  "engine_abi.wrong_rime_version",
@@ -945,7 +973,7 @@
                                          "WORKING_DIRECTORY":  "{BUILD}/engine_abi_tests"
                                      },
                       "defined_in":  "tests/engine_abi/CMakeLists.txt",
-                      "line":  75
+                      "line":  80
                   },
                   {
                       "name":  "english.core.capability_abbreviation",

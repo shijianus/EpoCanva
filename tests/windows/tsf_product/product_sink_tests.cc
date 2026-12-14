@@ -5195,10 +5195,12 @@ bool RunReplacementFaultCase(const std::filesystem::path& stage,
                 "faults E: the possibly-successful write is not rolled back or duplicated");
   LocalCheck(test_case.doc->diagnostics().store.set_text_calls == uncertain_set_text + 1,
              "faults E: exactly one write reached the store");
-  LocalCheck(after_uncertain.internal_text_losses == uncertain_losses + 3,
-             "faults E: the unverifiable token is counted as an internal loss");
-  LocalCheck(after_uncertain.replacement_refused >= 1,
-             "faults E: the uncertain replacement is reported refused");
+  LocalCheck(after_uncertain.last_replacement_expected_units == 3 &&
+                 after_uncertain.internal_text_losses == uncertain_losses + 3,
+             "faults E: the unverifiable token costs exactly three UTF-16 code units");
+  LocalCheck(after_uncertain.replacement_refused == counters.replacement_refused + 1 &&
+                 after_uncertain.replacement_applied == counters.replacement_applied,
+             "faults E: this uncertain replacement is counted once as refused, never applied");
   LocalCheck(after_uncertain.gate != 0,
              "faults E: the context gate is closed for further enhancements");
 
@@ -5222,10 +5224,13 @@ bool RunReplacementFaultCase(const std::filesystem::path& stage,
              "faults E: no new enhancement menu opened on the locked-down context");
   LocalCheck(after_host_text.internal_text_losses == uncertain_losses_after,
              "faults E: ordinary host input was not counted as a product loss");
+  const auto before_stale_selection = test_case.doc->diagnostics().store.set_text_calls;
   (void)seam.select(uncertain_version, 1);
   PumpSlice(*test_case.host, 300);
   CheckDocExact(test_case.doc->text_utf16(), reference.text,
                 "faults E: a later selection on the locked context wrote nothing");
+  LocalCheck(test_case.doc->diagnostics().store.set_text_calls == before_stale_selection,
+             "faults E: stale selection on the locked context issued no SetText");
 
   // Recovery: a new context has its own permission and uncertainty state. The parent stays
   // latched; the child must bind, accept host text and apply a real candidate.
