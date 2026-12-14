@@ -1,9 +1,10 @@
-# M1 独立语言回归 — 当前状态
+# Windows M1 · ACCELERATED-PRODUCT-02A
 
-- **状态：`M1_INDIVIDUAL_LANGUAGE_REGRESSION_PASS`**。固定身份下 17 个独立用例实际执行 17 项：PASS 17、FAIL 0、NOT_RUN 0；逐项退出码、原始 stdout/stderr 路径与 SHA、执行顺序及身份复核见 [`rg3/batch-20261210T192043547551Z-e2952d16`](../../build/m1-regression/rg3/batch-20261210T192043547551Z-e2952d16/)，特别是 `summary.json`、`seventeen-case-verification.json` 和 `sha256-manifest.json`。
-- RG1、RG2 各 7/7 PASS；RG3 的 English QWERTZ、Dvorak、AZERTY 各独立一次 PASS，退出码均为 0；原输入 `hell`、候选及最终宿主全文 `hello` 断言不变。无重复计数或替代用例。
-- 三批源码 SHA-256 一致：`fe19a718c2008d9a4e476cf2cf95387eccaa25aaf5cb4f2b6fa06eb0b03e775f`。测试 EXE、direct-sink 测试 DLL、正式 DLL、Rime、英文词典、CMakeCache 和资源集合的 SHA 均与 RG1/RG2 冻结身份一致；未修改运行时/测试源码，未重新构建。
-- 历史 Japanese Romaji 自然故障继续是 **OPEN FINDING / ROOT_CAUSE_NOT_PROVEN**：原始失败实际退出码 14，原始 stdout SHA-256 `ab5e6c32dfcb1338f7aee5b5576252e2a48f1c3a5f2de32252b2829000f9d378`；保存位置为 `build/m1-fix-247/continuation-20261205T183457765768Z/final-series/single-08-ja-romaji/`。本轮未重跑或宣称修复。
-- FIX-248D3-R2 的受控确定性焦点恢复测试历史记录为一次、退出码 0；构建退出码 0，原始日志 SHA 已核验。本轮不重复执行该测试。
-- **范围限制：**本状态只表示当前冻结身份的 17/17 独立语言回归通过；不表示正式 multilingual CTest、Windows M1 或 Public Beta 通过。上述门禁均未运行。
-- **下一轮：**按另行批准的阶段范围继续正式 Windows/M1 验收；Romaji 自然故障仍须先取得并证明其自然失败根因。本轮到此停止。
+**候选与验收记录**　`codex/windows-usable-m1`。双亲合并 `6024a93de1a05afe712df5dec83572d87af41a71` 整合了 M1 `2a97a3dfef97dc72e11ecd988d0375cc5d658e49` 和 Unicode `627c452b181da4fae2d7bf35cc7f4ea1aaf07f08`。最终候选以本地 [实测结果](../../build/m1-02a/results.json) 的完整 HEAD 为准。对照 [产品收据](../../build/m1-product/product-build-receipt.json) 的 `source`、`evidence` 和 [内部发布检查](../../build/m1-product/release-readiness.json)。这些记录仅在本机生成。缺失、身份不符或检查未通过时不得推定验收成功。`tools/product/build_identity.ps1:49–74,225–234` 同时校验仓库内容及 HEAD，冻结后的证据保留在 `build/`。
+
+- Windows x64，本地 VS 2022 Release。根工程注册 124 项，保留 Backend Session 9 项，新增 Unicode 7 项。独立 Windows Bridge 配置注册 269 项，包含真实 `engine_abi.legacy_parity` 和 5 项编辑参考模型。对应的 CMake 摘要与五个注册行号更新，既有命令、负控与超时不变。Unicode 表只链接测试程序，见 `tests/editor_reference_model/CMakeLists.txt:29–38` 和 `tests/unicode/CMakeLists.txt:1–26`。来源锁和 Unicode-3.0 全文见 [数据清单](../../data/manifests/unicode-grapheme.sources.json) 与 [许可](../../data/unicode/LICENSE.txt)。产品载荷未增加该表。
+- 01A 的 268/269 首次失败见 [原始 Release 日志](../../build/m1-01a/release-full.log) 第 573–586 行。引擎已启动，受控 TSF 文档焦点为空。02A [首次复验](../../build/m1-02a/review-raw.log) 退出 8，在 raw 启动时记录到同类失焦。`tests/windows/tsf_product/product_sink_tests.cc` 仅在两个正向启动点复用原有受限恢复，保留外部写入后的无重绑断言，随后单独验证真实失焦与全文保真。[修复复验](../../build/m1-02a/review-raw-owned.log) 退出 0。该受控测试不计为人工 Focus。
+- **Japanese Romaji 自然故障仍为 OPEN FINDING / ROOT_CAUSE_NOT_PROVEN**。原进程退出 14，stdout SHA-256 `ab5e6c32dfcb1338f7aee5b5576252e2a48f1c3a5f2de32252b2829000f9d378`，见 [原始现场](../../build/m1-fix-247/continuation-20261205T183457765768Z/final-series/single-08-ja-romaji/)。[历史 17 项独立用例](../../build/m1-regression/rg3/batch-20261210T192043547551Z-e2952d16/) 与正式整轮结果分开。任何通过均不豁免发布门禁。
+- 真实桌面验证需在仓库根目录的前台 PowerShell 运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\product\verify_m1_desktop.ps1`。保持解锁，每次出现 EpoCanva TSF focus test 时激活标题栏并点击 **Start focus verification**。全套一次，随后九次。该入口会重新构建并刷新收据，需重新核验受影响的下游产物。Notepad、Chromium、Word、1800 秒 soak 和安装生命周期另需真实证据。未获授权不得安装、注册或发布。
+
+按 `build/m1-02a/*.json` 的 `command`、`exit`、`sha256` 和配套 `.log` 追溯每条验证命令。文件变更以 `git diff --name-status 2a97a3dfef97dc72e11ecd988d0375cc5d658e49 HEAD` 为准。普通 Windows TSF DLL 在宿主内通过架构与依赖审查落实离线约束。Android 通过不声明 `android.permission.INTERNET` 由平台限制联网，本轮未验收 Android。

@@ -1015,8 +1015,11 @@ struct InputRoute {
   bool TextWasSuppressed() const { return product_suppressed_units != 0; }
 };
 
+enum class StartupFocus { kObserveOnly, kRestoreOwned };
+
 bool ReadyToType(TestHost& host, ITfKeyEventSink* sink, ITfContext* context,
-                 DWORD timeout_ms, SeamCounters* last_observed = nullptr);
+                 DWORD timeout_ms, SeamCounters* last_observed = nullptr,
+                 StartupFocus startup_focus = StartupFocus::kObserveOnly);
 void PrintSeamCounters(const SeamCounters& counters, const char* label);
 
 // Independent reference edit model. It is written from the documented default English
@@ -1574,7 +1577,7 @@ void TraceReadinessCounters(const char* phase, const SeamCounters& counters,
 }
 
 bool ReadyToType(TestHost& host, ITfKeyEventSink* sink, ITfContext* context,
-                 DWORD timeout_ms, SeamCounters* last_observed) {
+                 DWORD timeout_ms, SeamCounters* last_observed, StartupFocus startup_focus) {
   // In the host-owned model no ordinary key is ever eaten, so readiness is the product's
   // own state: engine pipeline attached, binding open, permission resolved, no suggestion
   // work pending. The prediction call is kept only as a liveness probe.
@@ -1608,7 +1611,9 @@ bool ReadyToType(TestHost& host, ITfKeyEventSink* sink, ITfContext* context,
       previous_have_counters = have_counters;
       first_observation = false;
     }
-    if (g_maintain_prediction_focus && !focus_snapshot.valid()) {
+    const bool restore_owned = g_maintain_prediction_focus ||
+                               startup_focus == StartupFocus::kRestoreOwned;
+    if (restore_owned && !focus_snapshot.valid()) {
       if (::GetTickCount64() >= deadline || focus_restores >= 3 ||
           !RestorePredictionHostFocus(host, context, focus_snapshot)) {
         return false;
@@ -2003,7 +2008,8 @@ bool RunRawInputCases(const Paths& paths) {
   auto* sink = test_case.product.sink;
   ITfContext* context = test_case.doc->context();
   InputRoute route{test_case.host, test_case.doc, sink, context};
-  LocalCheck(ReadyToType(*test_case.host, sink, context, kEngineReadinessBudgetMs),
+  LocalCheck(ReadyToType(*test_case.host, sink, context, kEngineReadinessBudgetMs,
+                         nullptr, StartupFocus::kRestoreOwned),
              "raw: the product controller bound and resolved permission");
   const std::string engine_failure = SeamEngineFailure(seam);
   const std::string engine_detail = engine_failure.empty() ? std::string() : ": " + engine_failure;
@@ -2348,7 +2354,10 @@ bool RunExternalEditCase(const Paths& paths) {
   auto* sink = test_case.product.sink;
   ITfContext* context = test_case.doc->context();
   InputRoute route{test_case.host, test_case.doc, sink, context};
-  LocalCheck(ReadyToType(*test_case.host, sink, context, kEngineReadinessBudgetMs),
+  // The controlled document can lose focus during asynchronous engine startup.
+  // Do not repair focus after the external edit: that would hide a rebind.
+  LocalCheck(ReadyToType(*test_case.host, sink, context, kEngineReadinessBudgetMs,
+                         nullptr, StartupFocus::kRestoreOwned),
              "external edit: ready to type");
   std::string error;
   ReferenceDoc reference;
@@ -2393,6 +2402,25 @@ bool RunExternalEditCase(const Paths& paths) {
   reference.HostInsert(L" ");
   LocalCheck(test_case.doc->text_utf16() == reference.text,
              "external edit: the full host text is intact after the external write");
+
+  // Separate regression after the no-rebind assertions. Exercise a real empty
+  // focused-document slot without synthesizing observer callbacks or input.
+  // An associated HWND can immediately restore TSF focus. First release our
+  // own thread window, then verify that neither focus path still has a target.
+  if (::GetFocus() == test_case.focus_window) {
+    epocanva::tsf::context::test::ClearTestThreadFocus();
+  }
+  const auto clear_hr = test_case.host->thread_manager_for_test()->SetFocus(nullptr);
+  const auto lost = TraceHostFocus("external-edit-cleared", test_case.host, context,
+                                   test_case.focus_window);
+  LocalCheck(SUCCEEDED(clear_hr) && lost.win32_focus == nullptr &&
+                 lost.focus_hr == S_FALSE && !lost.has_focused_manager,
+             "external edit: controlled TSF document focus was cleared");
+  LocalCheck(ReadyToType(*test_case.host, sink, context, 10000, nullptr,
+                         StartupFocus::kRestoreOwned),
+             "external edit: recovered the original controlled document");
+  LocalCheck(test_case.doc->text_utf16() == reference.text,
+             "external edit: focus recovery preserved the full document");
   EndCase(&test_case);
   return true;
 }
@@ -6645,7 +6673,7 @@ int main(int argc, char** argv) {
     }
   }
   g_maintain_prediction_focus = mode == "multilingual-prediction" || mode == "binding-stress";
-  g_trace_host_focus = g_maintain_prediction_focus;
+  g_trace_host_focus = g_maintain_prediction_focus || mode == "input";
   if (product_dll.empty() || rime_dll.empty() || data_dir.empty() ||
       lexicon.empty() || run_root.empty() || !run_root.is_absolute()) {
     std::cout
