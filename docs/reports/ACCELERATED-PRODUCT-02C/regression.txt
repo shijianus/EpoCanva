@@ -1,0 +1,153 @@
+> "<program-files>\Microsoft Visual Studio\2022\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S tests/prediction_core -B <worktree>\build\android\prediction -G "Visual Studio 17 2022" -A x64
+-- Selecting Windows SDK version 10.0.26100.0 to target Windows 10.0.26300.
+-- The CXX compiler identification is MSVC 19.44.35209.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: <program-files>/Microsoft Visual Studio/2022/Professional/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Found Python3: <python>/python.exe (found version "3.14.3") found components: Interpreter
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Failed
+-- Looking for pthread_create in pthreads
+-- Looking for pthread_create in pthreads - not found
+-- Looking for pthread_create in pthread
+-- Looking for pthread_create in pthread - not found
+-- Found Threads: TRUE
+-- Configuring done (26.5s)
+-- Generating done (0.3s)
+-- Build files have been written to: <worktree>/build/android/prediction
+exit 0
+> "<program-files>\Microsoft Visual Studio\2022\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build <worktree>\build\android\prediction --config Release --parallel 5
+.NET Framework 的 MSBuild 版本 17.14.10+8b8e13593
+
+  1>Checking Build System
+  Building Custom Rule <worktree>/engine/prediction/CMakeLists.txt
+  Generate isolated test-only prediction fixtures in the build tree
+  Generated 25 isolated test-only TSV fixtures
+  Building Custom Rule <worktree>/tests/prediction_core/CMakeLists.txt
+  model.cc
+  epocanva_prediction_core.vcxproj -> <worktree>\build\android\prediction\prediction-core\Release\epocanva_prediction_core.lib
+  Building Custom Rule <worktree>/tests/prediction_core/CMakeLists.txt
+  main.cc
+  epocanva_prediction_core_tests.vcxproj -> <worktree>\build\android\prediction\Release\epocanva_prediction_core_tests.exe
+  Building Custom Rule <worktree>/tests/prediction_core/CMakeLists.txt
+exit 0
+> "<program-files>\Microsoft Visual Studio\2022\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir <worktree>\build\android\prediction -C Release --no-tests=error --output-on-failure -R ^prediction.core.
+Internal ctest changing into directory: <worktree>/build/android/prediction
+Test project <worktree>/build/android/prediction
+    Start 1: prediction.core.unit
+1/3 Test #1: prediction.core.unit .............   Passed    0.40 sec
+    Start 2: prediction.core.forcefail
+2/3 Test #2: prediction.core.forcefail ........   Passed    0.25 sec
+    Start 3: prediction.core.bad_args
+3/3 Test #3: prediction.core.bad_args .........   Passed    0.24 sec
+
+100% tests passed, 0 tests failed out of 3
+
+Label Time Summary:
+core          =   0.89 sec*proc (3 tests)
+prediction    =   0.89 sec*proc (3 tests)
+unit          =   0.89 sec*proc (3 tests)
+
+Total Test time (real) =   0.93 sec
+exit 0
+> "<program-files>\Microsoft Visual Studio\2022\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B <worktree>\build\android\shared -G "Visual Studio 17 2022" -A x64
+-- Selecting Windows SDK version 10.0.26100.0 to target Windows 10.0.26300.
+-- The CXX compiler identification is MSVC 19.44.35209.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: <program-files>/Microsoft Visual Studio/2022/Professional/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- EpoCanva English core: standalone static library epocanva_en_core
+-- EpoCanva English core objects: epocanva_en_core_objs (8 sources)
+-- english.core: no pilot word list at <worktree>/build/english-pilot/epocanva_en_pilot.tsv; the P2.6 cost trial is not registered
+-- Found Python3: <python>/python.exe (found version "3.14.3") found components: Interpreter
+-- EpoCanva configure summary
+--   generator        : Visual Studio 17 2022
+--   platform         : Windows AMD64
+--   compiler ID      : MSVC 19.44.35209.0
+--   C++ standard     : 17 (extensions: OFF)
+--   build tools      : ON
+--   build tests      : ON
+-- Configuring done (26.3s)
+-- Generating done (3.9s)
+-- Build files have been written to: <worktree>/build/android/shared
+exit 0
+> "<program-files>\Microsoft Visual Studio\2022\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build <worktree>\build\android\shared --config Release --parallel 5 --target epocanva_backend_session_tests epocanva_unicode_tests epocanva_unicode_reference_tests
+.NET Framework 的 MSBuild 版本 17.14.10+8b8e13593
+
+  1>Checking Build System
+  Building Custom Rule <worktree>/engine/data_store/CMakeLists.txt
+  learning_store.cc
+  epocanva_learning_core.vcxproj -> <worktree>\build\android\shared\engine\data_store\Release\epocanva_learning_core.lib
+  Building Custom Rule <worktree>/engine/backend_session/CMakeLists.txt
+  session.cc
+  epocanva_backend_session.vcxproj -> <worktree>\build\android\shared\tests\backend_session\backend_session_core\Release\epocanva_backend_session.lib
+  Building Custom Rule <worktree>/tests/backend_session/CMakeLists.txt
+  main.cc
+  epocanva_backend_session_tests.vcxproj -> <worktree>\build\android\shared\tests\backend_session\Release\epocanva_backend_session_tests.exe
+.NET Framework 的 MSBuild 版本 17.14.10+8b8e13593
+
+  Building Custom Rule <worktree>/engine/unicode/CMakeLists.txt
+  boundary_map.cc
+  editing.cc
+  正在生成代码...
+  epocanva_unicode.vcxproj -> <worktree>\build\android\shared\engine\unicode\Release\epocanva_unicode.lib
+  Building Custom Rule <worktree>/tests/unicode/CMakeLists.txt
+  main.cc
+  epocanva_unicode_tests.vcxproj -> <worktree>\build\android\shared\tests\unicode\Release\epocanva_unicode_tests.exe
+.NET Framework 的 MSBuild 版本 17.14.10+8b8e13593
+
+  epocanva_unicode.vcxproj -> <worktree>\build\android\shared\engine\unicode\Release\epocanva_unicode.lib
+  Building Custom Rule <worktree>/tests/unicode/CMakeLists.txt
+  reference.cc
+  epocanva_unicode_reference_tests.vcxproj -> <worktree>\build\android\shared\tests\unicode\Release\epocanva_unicode_reference_tests.exe
+exit 0
+> "<program-files>\Microsoft Visual Studio\2022\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir <worktree>\build\android\shared -C Release --no-tests=error --output-on-failure -R ^(backend_session[.]|unicode[.](grapheme|editing|data))
+Internal ctest changing into directory: <worktree>/build/android/shared
+Test project <worktree>/build/android/shared
+      Start 50: backend_session.protocol
+ 1/15 Test #50: backend_session.protocol .........   Passed    0.30 sec
+      Start 51: backend_session.context
+ 2/15 Test #51: backend_session.context ..........   Passed    0.33 sec
+      Start 52: backend_session.privacy
+ 3/15 Test #52: backend_session.privacy ..........   Passed    0.38 sec
+      Start 53: backend_session.validation
+ 4/15 Test #53: backend_session.validation .......   Passed    0.33 sec
+      Start 54: backend_session.catalogs
+ 5/15 Test #54: backend_session.catalogs .........   Passed    0.36 sec
+      Start 55: backend_session.reset
+ 6/15 Test #55: backend_session.reset ............   Passed    0.24 sec
+      Start 56: backend_session.failure
+ 7/15 Test #56: backend_session.failure ..........   Passed    0.25 sec
+      Start 57: backend_session.wrong_thread
+ 8/15 Test #57: backend_session.wrong_thread .....   Passed    0.26 sec
+      Start 58: backend_session.forcefail
+ 9/15 Test #58: backend_session.forcefail ........   Passed    0.25 sec
+      Start 59: unicode.grapheme.conformance
+10/15 Test #59: unicode.grapheme.conformance .....   Passed    0.08 sec
+      Start 60: unicode.editing.contract
+11/15 Test #60: unicode.editing.contract .........   Passed    0.09 sec
+      Start 61: unicode.editing.differential
+12/15 Test #61: unicode.editing.differential .....   Passed    2.38 sec
+      Start 62: unicode.editing.reduction
+13/15 Test #62: unicode.editing.reduction ........   Passed    0.09 sec
+      Start 63: unicode.data.integrity
+14/15 Test #63: unicode.data.integrity ...........   Passed    0.41 sec
+      Start 64: unicode.editing.protocol
+15/15 Test #64: unicode.editing.protocol .........   Passed    4.82 sec
+
+100% tests passed, 0 tests failed out of 15
+
+Label Time Summary:
+backend-session    =   2.70 sec*proc (9 tests)
+editor             =   7.45 sec*proc (5 tests)
+offline            =   7.86 sec*proc (6 tests)
+reference-model    =   7.28 sec*proc (3 tests)
+unicode            =   7.86 sec*proc (6 tests)
+unit               =   2.70 sec*proc (9 tests)
+
+Total Test time (real) =  10.81 sec
+exit 0

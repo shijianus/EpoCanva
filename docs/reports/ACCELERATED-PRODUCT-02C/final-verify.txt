@@ -1,0 +1,31 @@
+EpoCanva-debug.apk 4100317 bytes SHA256 3410c3262e1eed61f0526dbe899042a79e4a421a7df03306df9c2831a36aab4f
+> java -Duser.home=<worktree>\build\android\home -Djava.io.tmpdir=<worktree>\build\android\tmp -jar "<home>\AppData\Local\Android\Sdk\build-tools\35.0.0\lib\apksigner.jar" verify --verbose <worktree>\build\android\app\outputs\apk\debug\EpoCanva-debug.apk
+exit 0
+> "<home>\AppData\Local\Android\Sdk\build-tools\35.0.0\zipalign" -c -P 16 4 <worktree>\build\android\app\outputs\apk\debug\EpoCanva-debug.apk
+exit 0
+> "<home>\AppData\Local\Android\Sdk\build-tools\35.0.0\aapt" dump xmltree <worktree>\build\android\app\outputs\apk\debug\EpoCanva-debug.apk AndroidManifest.xml
+exit 0
+LICENSE 0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0
+data/backend/en/abbreviations.tsv 8d1295f2b337ba2c92b194a5e292bda60073abd4ae7c1d8f6327633c2d5e6b3f
+data/backend/en/model.tsv 51717a82412b7f82abd4bf81a77cd3dc39c0392e184f211c4cad2fe31021a2ad
+data/backend/notices/tatoeba/cc-by-2.0-fr.html 496dc52cc69678e8476a49aec012451f040af5acb1b61c9cf69f3668b804a0ba
+data/backend/notices/tatoeba/en-model-attribution.jsonl 89eae3405b0558e4291984165d00a73a76ca102f0c90b87404f0e5212b1b1c4a
+data/backend/notices/tatoeba/tatoeba-downloads-2026-11-02.html 7182bddbe203ba3b2c1c4981f819f460d34cbaa84e716887ebdfa16471d66e93
+data/backend/notices/tatoeba/tatoeba-terms-of-use-2026-11-02.html 8609cb91f5ef3f8c74afd46a90e0d443678fd10846f91d1104581ffbc16e2493
+data/unicode/LICENSE.txt e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96
+license-decision.json f8e590d772be9940d6c45cc84746cfa2130ace6c68ad85c1609790fa97d58e48
+> "<home>\AppData\Local\Android\Sdk\ndk\25.1.8937393\toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-readelf.exe" -h -d --dyn-syms --wide <worktree>\build\android\tmp\tmphh713q1h\arm64-v8a.so
+exit 0
+arm64-v8a AArch64 ['ack', 'close', 'create', 'input', 'open', 'previous', 'release', 'select'] ['libc.so', 'libdl.so', 'libm.so'] d57e0a9fb7624c27208436f077179ade7824df88146e7fda1d2b06ad27b0b1fc
+> "<home>\AppData\Local\Android\Sdk\ndk\25.1.8937393\toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-readelf.exe" -h -d --dyn-syms --wide <worktree>\build\android\tmp\tmphh713q1h\x86_64.so
+exit 0
+x86_64 Advanced Micro Devices X86-64 ['ack', 'close', 'create', 'input', 'open', 'previous', 'release', 'select'] ['libc.so', 'libdl.so', 'libm.so'] a5714aec7077329db6a3dc021ca54369450e64a6005f183aa1ce46d6d77ec74a
+PASS v2 signature, 16 KiB zip alignment, no requested permissions, manifest
+EpoCanva-debug-androidTest.apk 9830 bytes SHA256 bbde97dec4b48299df8ec56f1a16db3cc217f0f1fc0af737e94e864110fdcf63
+> java -Duser.home=<worktree>\build\android\home -Djava.io.tmpdir=<worktree>\build\android\tmp -jar "<home>\AppData\Local\Android\Sdk\build-tools\35.0.0\lib\apksigner.jar" verify --verbose <worktree>\build\android\app\outputs\apk\androidTest\debug\EpoCanva-debug-androidTest.apk
+exit 0
+> "<home>\AppData\Local\Android\Sdk\build-tools\35.0.0\zipalign" -c -P 16 4 <worktree>\build\android\app\outputs\apk\androidTest\debug\EpoCanva-debug-androidTest.apk
+exit 0
+> "<home>\AppData\Local\Android\Sdk\build-tools\35.0.0\aapt" dump xmltree <worktree>\build\android\app\outputs\apk\androidTest\debug\EpoCanva-debug-androidTest.apk AndroidManifest.xml
+exit 0
+PASS v2 signature, 16 KiB zip alignment, no requested permissions, manifest

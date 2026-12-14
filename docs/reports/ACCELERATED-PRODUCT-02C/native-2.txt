@@ -1,0 +1,203 @@
+> "<program-files>\Microsoft Visual Studio\2022\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S <worktree>\platforms\android -B <worktree>\build\android\arm64-v8a -DCMAKE_BUILD_TYPE=Release -G Ninja "-DCMAKE_MAKE_PROGRAM=<program-files>/Microsoft Visual Studio/2022/Professional/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe" "-DCMAKE_TOOLCHAIN_FILE=<home>/AppData/Local/Android/Sdk/ndk/25.1.8937393/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static -DCMAKE_LIBRARY_OUTPUT_DIRECTORY=<worktree>/build/android/libs/arm64-v8a
+CMake Deprecation Warning at <home>/AppData/Local/Android/Sdk/ndk/25.1.8937393/build/cmake/android.toolchain.cmake:34 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+Call Stack (most recent call first):
+  <worktree>/build/android/arm64-v8a/CMakeFiles/3.31.6-msvc6/CMakeSystem.cmake:6 (include)
+  CMakeLists.txt:2 (project)
+
+
+CMake Deprecation Warning at <home>/AppData/Local/Android/Sdk/ndk/25.1.8937393/build/cmake/android-legacy.toolchain.cmake:34 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+Call Stack (most recent call first):
+  <home>/AppData/Local/Android/Sdk/ndk/25.1.8937393/build/cmake/android.toolchain.cmake:54 (include)
+  <worktree>/build/android/arm64-v8a/CMakeFiles/3.31.6-msvc6/CMakeSystem.cmake:6 (include)
+  CMakeLists.txt:2 (project)
+
+
+-- EpoCanva English core: standalone static library epocanva_en_core
+-- EpoCanva English core objects: epocanva_en_core_objs (8 sources)
+-- Configuring done (0.7s)
+-- Generating done (0.4s)
+-- Build files have been written to: <worktree>/build/android/arm64-v8a
+exit 0
+> "<program-files>\Microsoft Visual Studio\2022\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build <worktree>\build\android\arm64-v8a --config Release --parallel 6
+[1/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/english_space_policy.cc.o
+[2/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/english_case.cc.o
+<worktree>/engine/languages/en/english_case.cc:79:8: warning: variable 'first_letter' set but not used [-Wunused-but-set-variable]
+  char first_letter = 0;
+       ^
+1 warning generated.
+[3/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/english_token.cc.o
+[4/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/english_lexicon.cc.o
+[5/38] Building CXX object lexical_service/CMakeFiles/epocanva_fr_core.dir/C_/EpoGO-android/engine/languages/fr/french_core.cc.o
+[6/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/prefix_completer.cc.o
+[7/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/spelling_suggester.cc.o
+[8/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/morphology_rules.cc.o
+[9/38] Building CXX object backend_session/learning_core/CMakeFiles/epocanva_learning_core.dir/learning_store.cc.o
+[10/38] Building CXX object unicode/CMakeFiles/epocanva_unicode.dir/editing.cc.o
+[11/38] Building CXX object unicode/CMakeFiles/epocanva_unicode.dir/boundary_map.cc.o
+[12/38] Building CXX object candidates/CMakeFiles/epocanva_candidates.dir/candidate_contract.cc.o
+[13/38] Linking CXX static library backend_session\learning_core\libepocanva_learning_core.a
+[14/38] Linking CXX static library lexical_service\libepocanva_fr_core.a
+[15/38] Building CXX object backend_session/CMakeFiles/epocanva_backend_session.dir/session.cc.o
+[16/38] Building CXX object lexical_service/CMakeFiles/epocanva_lexical_service.dir/text.cc.o
+[17/38] Linking CXX static library unicode\libepocanva_unicode.a
+[18/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/language_support.cc.o
+[19/38] Linking CXX static library candidates\libepocanva_candidates.a
+[20/38] Linking CXX static library lexical_service\en-core\libepocanva_en_core.a
+[21/38] Linking CXX static library backend_session\libepocanva_backend_session.a
+[22/38] Building CXX object CMakeFiles/android_backend.dir/native/backend.cc.o
+[23/38] Building CXX object lexical_service/prediction/CMakeFiles/epocanva_prediction_core.dir/model.cc.o
+[24/38] Building CXX object CMakeFiles/epocanva_ime.dir/native/jni.cc.o
+[25/38] Linking CXX static library lexical_service\prediction\libepocanva_prediction_core.a
+[26/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/english_lexicon.cc.o
+[27/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/english_case.cc.o
+<worktree>/engine/languages/en/english_case.cc:79:8: warning: variable 'first_letter' set but not used [-Wunused-but-set-variable]
+  char first_letter = 0;
+       ^
+1 warning generated.
+[28/38] Building CXX object lexical_service/CMakeFiles/epocanva_lexical_service.dir/lexical_service.cc.o
+[29/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/english_token.cc.o
+[30/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/english_space_policy.cc.o
+[31/38] Building CXX object CMakeFiles/android_backend.dir/C_/EpoGO-android/engine/prediction/abbreviation.cc.o
+[32/38] Linking CXX static library lexical_service\libepocanva_lexical_service.a
+[33/38] Linking CXX static library libandroid_backend.a
+[34/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/prefix_completer.cc.o
+[35/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/spelling_suggester.cc.o
+[36/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/morphology_rules.cc.o
+[37/38] Linking CXX shared library <worktree>\build\android\libs\arm64-v8a\libepocanva_ime.so
+[38/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/language_support.cc.o
+exit 0
+> "<program-files>\Microsoft Visual Studio\2022\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S <worktree>\platforms\android -B <worktree>\build\android\x86_64 -DCMAKE_BUILD_TYPE=Release -G Ninja "-DCMAKE_MAKE_PROGRAM=<program-files>/Microsoft Visual Studio/2022/Professional/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe" "-DCMAKE_TOOLCHAIN_FILE=<home>/AppData/Local/Android/Sdk/ndk/25.1.8937393/build/cmake/android.toolchain.cmake" -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static -DCMAKE_LIBRARY_OUTPUT_DIRECTORY=<worktree>/build/android/libs/x86_64
+CMake Deprecation Warning at <home>/AppData/Local/Android/Sdk/ndk/25.1.8937393/build/cmake/android.toolchain.cmake:34 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+Call Stack (most recent call first):
+  <program-files>/Microsoft Visual Studio/2022/Professional/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/share/cmake-3.31/Modules/CMakeDetermineSystem.cmake:146 (include)
+  CMakeLists.txt:2 (project)
+
+
+CMake Deprecation Warning at <home>/AppData/Local/Android/Sdk/ndk/25.1.8937393/build/cmake/android-legacy.toolchain.cmake:34 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+Call Stack (most recent call first):
+  <home>/AppData/Local/Android/Sdk/ndk/25.1.8937393/build/cmake/android.toolchain.cmake:54 (include)
+  <program-files>/Microsoft Visual Studio/2022/Professional/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/share/cmake-3.31/Modules/CMakeDetermineSystem.cmake:146 (include)
+  CMakeLists.txt:2 (project)
+
+
+CMake Deprecation Warning at <home>/AppData/Local/Android/Sdk/ndk/25.1.8937393/build/cmake/android.toolchain.cmake:34 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+Call Stack (most recent call first):
+  <worktree>/build/android/x86_64/CMakeFiles/3.31.6-msvc6/CMakeSystem.cmake:6 (include)
+  CMakeLists.txt:2 (project)
+
+
+-- The CXX compiler identification is Clang 14.0.6
+-- Detecting CXX compiler ABI info
+CMake Deprecation Warning at <home>/AppData/Local/Android/Sdk/ndk/25.1.8937393/build/cmake/android.toolchain.cmake:34 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+Call Stack (most recent call first):
+  <worktree>/build/android/x86_64/CMakeFiles/3.31.6-msvc6/CMakeSystem.cmake:6 (include)
+  <worktree>/build/android/x86_64/CMakeFiles/CMakeScratch/TryCompile-pecm6x/CMakeLists.txt:2 (project)
+
+
+CMake Deprecation Warning at <home>/AppData/Local/Android/Sdk/ndk/25.1.8937393/build/cmake/android-legacy.toolchain.cmake:34 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+Call Stack (most recent call first):
+  <home>/AppData/Local/Android/Sdk/ndk/25.1.8937393/build/cmake/android.toolchain.cmake:54 (include)
+  <worktree>/build/android/x86_64/CMakeFiles/3.31.6-msvc6/CMakeSystem.cmake:6 (include)
+  <worktree>/build/android/x86_64/CMakeFiles/CMakeScratch/TryCompile-pecm6x/CMakeLists.txt:2 (project)
+
+
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: <home>/AppData/Local/Android/Sdk/ndk/25.1.8937393/toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- EpoCanva English core: standalone static library epocanva_en_core
+-- EpoCanva English core objects: epocanva_en_core_objs (8 sources)
+-- Configuring done (6.9s)
+-- Generating done (0.4s)
+-- Build files have been written to: <worktree>/build/android/x86_64
+exit 0
+> "<program-files>\Microsoft Visual Studio\2022\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build <worktree>\build\android\x86_64 --config Release --parallel 6
+[1/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/english_space_policy.cc.o
+[2/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/english_case.cc.o
+<worktree>/engine/languages/en/english_case.cc:79:8: warning: variable 'first_letter' set but not used [-Wunused-but-set-variable]
+  char first_letter = 0;
+       ^
+1 warning generated.
+[3/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/english_token.cc.o
+[4/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/english_lexicon.cc.o
+[5/38] Building CXX object lexical_service/CMakeFiles/epocanva_fr_core.dir/C_/EpoGO-android/engine/languages/fr/french_core.cc.o
+[6/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/prefix_completer.cc.o
+[7/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/spelling_suggester.cc.o
+[8/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/morphology_rules.cc.o
+[9/38] Building CXX object backend_session/learning_core/CMakeFiles/epocanva_learning_core.dir/learning_store.cc.o
+[10/38] Building CXX object unicode/CMakeFiles/epocanva_unicode.dir/boundary_map.cc.o
+[11/38] Building CXX object unicode/CMakeFiles/epocanva_unicode.dir/editing.cc.o
+[12/38] Building CXX object candidates/CMakeFiles/epocanva_candidates.dir/candidate_contract.cc.o
+[13/38] Linking CXX static library backend_session\learning_core\libepocanva_learning_core.a
+[14/38] Linking CXX static library lexical_service\libepocanva_fr_core.a
+[15/38] Building CXX object backend_session/CMakeFiles/epocanva_backend_session.dir/session.cc.o
+[16/38] Building CXX object lexical_service/CMakeFiles/epocanva_lexical_service.dir/text.cc.o
+[17/38] Linking CXX static library unicode\libepocanva_unicode.a
+[18/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core.dir/language_support.cc.o
+[19/38] Linking CXX static library candidates\libepocanva_candidates.a
+[20/38] Linking CXX static library lexical_service\en-core\libepocanva_en_core.a
+[21/38] Linking CXX static library backend_session\libepocanva_backend_session.a
+[22/38] Building CXX object CMakeFiles/android_backend.dir/native/backend.cc.o
+[23/38] Building CXX object CMakeFiles/epocanva_ime.dir/native/jni.cc.o
+[24/38] Building CXX object lexical_service/prediction/CMakeFiles/epocanva_prediction_core.dir/model.cc.o
+[25/38] Linking CXX static library lexical_service\prediction\libepocanva_prediction_core.a
+[26/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/english_lexicon.cc.o
+[27/38] Building CXX object CMakeFiles/android_backend.dir/C_/EpoGO-android/engine/prediction/abbreviation.cc.o
+[28/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/english_token.cc.o
+[29/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/english_case.cc.o
+<worktree>/engine/languages/en/english_case.cc:79:8: warning: variable 'first_letter' set but not used [-Wunused-but-set-variable]
+  char first_letter = 0;
+       ^
+1 warning generated.
+[30/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/english_space_policy.cc.o
+[31/38] Building CXX object lexical_service/CMakeFiles/epocanva_lexical_service.dir/lexical_service.cc.o
+[32/38] Linking CXX static library lexical_service\libepocanva_lexical_service.a
+[33/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/prefix_completer.cc.o
+[34/38] Linking CXX static library libandroid_backend.a
+[35/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/spelling_suggester.cc.o
+[36/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/morphology_rules.cc.o
+[37/38] Linking CXX shared library <worktree>\build\android\libs\x86_64\libepocanva_ime.so
+[38/38] Building CXX object lexical_service/en-core/CMakeFiles/epocanva_en_core_objs.dir/language_support.cc.o
+exit 0
