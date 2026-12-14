@@ -1,4 +1,5 @@
 #include "epocanva_engine.h"
+#include "rime_runtime.h"
 
 #include <algorithm>
 #include <atomic>
@@ -191,6 +192,13 @@ void CopyFixture(const fs::path& source, const fs::path& dest) {
   fs::create_directories(dest.parent_path());
   fs::copy_file(source, dest, fs::copy_options::overwrite_existing);
 }
+struct ParityResult {
+  std::vector<bool> handled;
+  std::vector<std::string> candidates_utf8;
+  std::string preedit_utf8;
+  std::string commit_utf8;
+};
+
 struct Inputs {
   std::string mode, dll, shared, user, log;
   std::vector<std::string> schema_paths;
@@ -245,6 +253,95 @@ void Prepare(Inputs* input, const fs::path& repo, const fs::path& run_root) {
   input->options.deployment_schema_paths = input->deployment.data();
   input->options.deployment_schema_count = static_cast<std::uint32_t>(input->deployment.size());
 }
+ParityResult ReadAbiParity(epocanva_engine_handle engine, const char* schema, const char* keys) {
+  ParityResult result;
+  const auto context = Context(82);
+  const auto session = OpenSession(engine, context, schema);
+  if (!session) return result;
+  for (const char* key = keys; *key; ++key) {
+    result.handled.push_back(Process(session, context, *key).backend_reported_handled != 0);
+  }
+  const auto snapshot = Read(session, context);
+  result.preedit_utf8 = Field(snapshot.bytes, snapshot.snapshot.preedit);
+  for (std::uint32_t ordinal = 0; ordinal < snapshot.snapshot.candidate_count_on_page; ++ordinal) {
+    result.candidates_utf8.push_back(Candidate(session, Selection(context, snapshot.snapshot, ordinal)));
+  }
+  if (result.candidates_utf8.size() > 1) {
+    const auto selection = Selection(context, snapshot.snapshot, 1);
+    auto operation = Structure<epocanva_operation_result>();
+    Status(epocanva_session_select_candidate(session, &selection, &operation), EPOCANVA_OK,
+           "ABI parity explicitly selects candidate ordinal one");
+    Check(operation.backend_reported_handled != 0, "ABI parity confirms selection accepted");
+    if (!operation.commit_pending) Process(session, context, 0xff0d);
+    auto request = Request(context);
+    auto commit = Structure<epocanva_commit>();
+    std::vector<char> bytes(128);
+    Status(epocanva_session_read_commit(session, &request, &commit, bytes.data(), bytes.size()),
+           EPOCANVA_OK, "ABI parity copies actual commit");
+    result.commit_utf8 = Field(bytes, commit.text);
+    Status(epocanva_session_read_commit(session, &request, &commit, nullptr, 0),
+           EPOCANVA_NO_COMMIT, "ABI parity observes exactly one commit");
+  }
+  Status(epocanva_session_close(session), EPOCANVA_OK, "ABI parity closes session");
+  return result;
+}
+
+void LegacyParity(const Inputs& input, const char* schema, const char* keys,
+                  const ParityResult& abi) {
+  namespace legacy = epocanva::windows::engine;
+  legacy::RuntimeOptions options;
+  options.rime_dll_path = fs::u8path(input.dll);
+  options.shared_data_dir = fs::u8path(input.shared);
+  options.user_data_dir = fs::u8path(input.user);
+  options.log_dir = fs::u8path(input.log);
+  legacy::RimeRuntime runtime;
+  const auto started = runtime.Start(options);
+  Check(started == legacy::RuntimeStartStatus::kOk, "legacy parity starts same prepared runtime");
+  if (started != legacy::RuntimeStartStatus::kOk) return;
+  auto opened = runtime.CreateSession(schema);
+  Check(opened.status == legacy::SessionCreateStatus::kOk && opened.session,
+        "legacy parity opens same actual schema");
+  if (opened.session) {
+    const auto Utf8 = [](const std::u16string& utf16_code_units) {
+      return fs::path(utf16_code_units).u8string();
+    };
+    std::vector<bool> handled;
+    for (const char* key = keys; *key; ++key) {
+      const auto event = opened.session->ProcessKeyOnce(*key, 0);
+      Check(event.engine_call_made(), "legacy parity dispatches real key");
+      handled.push_back(event.engine_reported_handled);
+    }
+    Check(handled == abi.handled, "legacy and ABI agree on key handling");
+    const auto snapshot = opened.session->CaptureState();
+    Check(snapshot.ok(), "legacy parity reads real state");
+    Check(Utf8(snapshot.state.preedit.utf16_code_units) == abi.preedit_utf8,
+          "legacy and ABI agree on preedit bytes");
+    std::vector<std::string> candidates_utf8;
+    for (const auto& row : snapshot.state.candidates) {
+      candidates_utf8.push_back(Utf8(row.text_utf16_code_units));
+    }
+    Check(candidates_utf8 == abi.candidates_utf8 && candidates_utf8.size() > 1,
+          "legacy and ABI agree on candidate text and order");
+    if (candidates_utf8.size() > 1) {
+      const auto selected = opened.session->SelectCandidateOnce(1);
+      Check(selected.engine_reported_accepted, "legacy parity selects candidate ordinal one");
+      auto commit = opened.session->ReadCommit();
+      if (commit.status == legacy::SessionCommitStatus::kNoCommit) {
+        Check(opened.session->ProcessKeyOnce(0xff0d, 0).engine_reported_handled,
+              "legacy parity explicitly confirms selected segment");
+        commit = opened.session->ReadCommit();
+      }
+      Check(commit.status == legacy::SessionCommitStatus::kRead &&
+            Utf8(commit.commit.text_utf16_code_units) == abi.commit_utf8 &&
+            abi.commit_utf8 == candidates_utf8[1], "legacy and ABI commit the same displayed text");
+      Check(opened.session->ReadCommit().status == legacy::SessionCommitStatus::kNoCommit,
+            "legacy parity observes exactly one commit");
+    }
+    Check(opened.session->Close() == legacy::SessionCloseStatus::kOk, "legacy parity closes session");
+  }
+  Check(runtime.Shutdown() == legacy::RuntimeShutdownStatus::kOk, "legacy parity shuts down runtime");
+}
+
 int Finish() {
   std::printf("checks=%d failures=%d\n", checks, failures);
   if (failures != 0) return 5;
@@ -644,6 +741,14 @@ int wmain(int argc, wchar_t** argv) {
       Balanced(Info(engine));
       Status(epocanva_engine_close(engine), EPOCANVA_OK, "control shuts down real runtime");
       return DeliberatelyExpectSuccess(observed);
+    }
+    if (input.mode == "parity") {
+      const auto parts = ReadAbiParity(engine, "epocanva_test_english", "Hel");
+      const auto spelling = ReadAbiParity(engine, "epocanva_spell_english", "helo");
+      Status(epocanva_engine_close(engine), EPOCANVA_OK, "parity releases ABI runtime first");
+      LegacyParity(input, "epocanva_test_english", "Hel", parts);
+      LegacyParity(input, "epocanva_spell_english", "helo", spelling);
+      return Finish();
     }
     if (input.mode != "real") return 2;
     Contracts(engine, input);
