@@ -1,0 +1,74 @@
+buildscript {
+    repositories { google(); mavenCentral() }
+    dependencies { classpath 'com.android.tools.build:gradle:8.11.1' }
+}
+apply plugin: 'com.android.application'
+repositories { google(); mavenCentral() }
+
+if (gradle.gradleVersion != '8.14') throw new GradleException('Use Gradle 8.14')
+def repo = file('../..')
+def out = new File(repo, 'build/android')
+layout.buildDirectory.set(new File(out, 'app'))
+def packagedAssets = new File(out, 'assets')
+def libs = new File(out, 'libs')
+def abis = ['arm64-v8a', 'x86_64']
+android {
+    namespace 'org.epocanva.ime'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    ndkVersion '25.1.8937393'
+    defaultConfig {
+        applicationId 'org.epocanva.ime'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '0.1-internal'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    sourceSets.main {
+        jniLibs.srcDirs = [libs]
+        assets.srcDirs = [packagedAssets]
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// No online resolution, training, user files or model downloads. Only copy
+// the selected, hash-verified product assets and the required notices.
+def pins = new File(repo, 'data/manifests/product-package-files.inc')
+def names = ['LICENSE', 'license-decision.json', 'data/backend/en/model.tsv',
+             'data/backend/en/abbreviations.tsv', 'data/backend/notices/tatoeba/cc-by-2.0-fr.html',
+             'data/backend/notices/tatoeba/en-model-attribution.jsonl',
+             'data/backend/notices/tatoeba/tatoeba-downloads-2026-11-02.html',
+             'data/backend/notices/tatoeba/tatoeba-terms-of-use-2026-11-02.html']
+def prepare = tasks.register('prepareEnglishAssets') {
+    doLast {
+        def verified = [:]
+        pins.eachLine('UTF-8') { line ->
+            def match = line =~ /^EPOCANVA_PACKAGE_FILE\("([^"]+)", "([^"]+)", "([a-f0-9]{64})", (\d+)\)$/
+            if (match.matches() && names.contains(match.group(1))) {
+                def resource = new File(repo, match.group(2))
+                def sha = java.security.MessageDigest.getInstance('SHA-256')
+                if (!resource.isFile() || resource.length() != match.group(4).toLong() ||
+                        sha.digest(resource.bytes).encodeHex().toString() != match.group(3)) {
+                    throw new GradleException('Missing or mismatched asset ' + match.group(1))
+                }
+                verified[match.group(1)] = resource
+            }
+        }
+        if (verified.keySet() != names.toSet()) throw new GradleException('Incomplete English asset pins')
+        abis.each { abi ->
+            if (!new File(libs, abi + '/libepocanva_ime.so').isFile())
+                throw new GradleException('Run build.py native first')
+        }
+        project.sync {
+            into packagedAssets
+            verified.each { name, resource ->
+                from(resource) { into(new File(name).parent ?: '.') }
+            }
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn prepare }

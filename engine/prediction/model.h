@@ -185,6 +185,11 @@ class Model {
   static std::shared_ptr<const Model> Load(
       const std::filesystem::path& path, const LoadOptions& options = {},
       BuildInfo* info = nullptr);
+  // Same parser for immutable, bounded assets (e.g. Android AssetManager).
+  // The bytes need only remain valid for this call.
+  static std::shared_ptr<const Model> LoadUtf8(
+      std::string_view bytes, const LoadOptions& options = {}, BuildInfo* info = nullptr);
+  static std::string ResourceSha256(std::string_view bytes);
   // Accepts unsorted records; validates, owns and indexes a complete copy once.
   static std::shared_ptr<const Model> FromRecords(
       const ModelRecords& records, BuildInfo* info = nullptr);

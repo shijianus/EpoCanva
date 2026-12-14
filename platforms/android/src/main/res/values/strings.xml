@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">EpoCanva</string>
+    <string name="english">English (US)</string>
+    <string name="ready">English · US</string>
+    <string name="direct">Direct input</string>
+    <string name="delete">Backspace</string>
+    <string name="shift">Shift</string>
+    <string name="enter">Enter</string>
+    <string name="space">Space</string>
+    <string name="switch_ime">Switch keyboard</string>
+</resources>

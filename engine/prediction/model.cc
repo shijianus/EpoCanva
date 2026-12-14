@@ -786,6 +786,26 @@ std::shared_ptr<const Model> Model::Load(const std::filesystem::path& path,
     file.seekg(0);
     if (!file.read(bytes.data(), static_cast<std::streamsize>(bytes.size())))
       return fail(Status::kIoError);
+    return LoadUtf8(bytes, options, info);
+  } catch (const std::bad_alloc&) { return fail(Status::kLimitExceeded); }
+    catch (const std::length_error&) { return fail(Status::kLimitExceeded); }
+    catch (const std::ios_base::failure&) { return fail(Status::kIoError); }
+}
+
+std::string Model::ResourceSha256(std::string_view bytes) { return Sha256(bytes); }
+
+std::shared_ptr<const Model> Model::LoadUtf8(std::string_view bytes,
+                                           const LoadOptions& options, BuildInfo* info) {
+  if (info) *info = {};
+  std::size_t line_ordinal = 0;
+  const auto fail = [&](Status status) -> std::shared_ptr<const Model> {
+    if (info) { info->status = status; info->line_ordinal = line_ordinal; }
+    return nullptr;
+  };
+  try {
+    if (bytes.size() > options.max_file_utf8_bytes) return fail(Status::kLimitExceeded);
+    if (!options.expected_source_fingerprint.empty() &&
+        !IsFingerprint(options.expected_source_fingerprint)) return fail(Status::kInvalidFormat);
     if (bytes.empty() || bytes.back() != '\n' || bytes.find('\r') != std::string::npos ||
         bytes.find('\0') != std::string::npos) return fail(Status::kInvalidFormat);
     if (!IsValidUtf8(bytes)) return fail(Status::kInvalidUtf8);
