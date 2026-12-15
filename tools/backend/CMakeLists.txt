@@ -25,6 +25,9 @@ add_subdirectory("${EPOCANVA_BACKEND_REPO}/tests/japanese_decoder" japanese-test
 # E6 candidate-evaluation harness: built here because epocanva_backend exists in
 # this project; the same directory also registers its Python evaluator tests.
 add_subdirectory("${EPOCANVA_BACKEND_REPO}/tests/candidate_evaluation" candidate-evaluation-tests)
+if(EPOCANVA_BACKEND_WITH_LATIN)
+  add_subdirectory("${EPOCANVA_BACKEND_REPO}/tests/latin_backend" latin-tests)
+endif()
 if(EPOCANVA_BACKEND_WITH_FRENCH_DICTIONARY)
   add_subdirectory("${EPOCANVA_BACKEND_REPO}/tests/french_dictionary" french-dictionary-tests)
 endif()

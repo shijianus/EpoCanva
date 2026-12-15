@@ -153,7 +153,8 @@ class LocaleRegistry {
 //   zh-Hant-TW zhuyin    unverified (no registered zh-Hant data set)
 //   zh-Hant-HK           unverified (no registered zh-Hant data set)
 //   yue-Hant-HK jyutping absent
-// es, de and the remaining declared languages have no profile entry at all.
+//   es-ES / de-DE latin  implemented with EPOCANVA_WITH_LATIN (backend only)
+// The default five-language product export does not include these bindings.
 std::vector<LocaleProfile> BuiltinProfiles();
 
 // Collects all BackendBinding entries from the builtin profiles, in a stable

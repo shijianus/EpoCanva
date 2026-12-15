@@ -1,0 +1,23 @@
+{
+  "format": "epocanva-backend-latin-sources-v1",
+  "scope": "Local opt-in backend development. No product release admission or data redistribution.",
+  "profile_owner": "engine/locale/locale_profile.cc",
+  "runtime_network": false,
+  "hunspell": {
+    "path": "data/manifests/backend-hunspell.sources.json",
+    "sha256": "06237384c9667a064880c437ab018d324f5b2b16f46258838674026f711ba355"
+  },
+  "dictionaries": {
+    "path": "data/latin/dictionaries.lock.json",
+    "sha256": "4da6265f71f3b682c9c684b93a02dbd6ec9662b3bdf9872962f398451c5005ed",
+    "generator": "tools/latin/stage_dictionaries.py",
+    "generator_sha256": "d15b101b896d0d66323b9dc7e1fdee2b4bd700f96632e42426965871d6008ae8",
+    "notice": "data/latin/DICTIONARIES.txt"
+  },
+  "frequency": {
+    "path": "data/latin/frequency.lock.json",
+    "sha256": "5b363f45d1aa85199fbd5a0b49236f5178e70f1fb45c31241143f2bb9220cbad"
+  },
+  "staging_root": "build/latin/resources",
+  "distribution": "PRODUCT_ACCEPTANCE_NOT_RUN"
+}

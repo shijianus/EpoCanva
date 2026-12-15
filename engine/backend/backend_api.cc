@@ -36,8 +36,13 @@
 #include "engine/ranking/adaptive_ranker.h"
 #include "product_io.h"
 #include "local_resource.h"
-#ifdef EPOCANVA_BACKEND_FRENCH
+#if defined(EPOCANVA_BACKEND_FRENCH) || defined(EPOCANVA_WITH_LATIN)
 #include "engine/french_dictionary/dictionary.h"
+#endif
+#ifdef EPOCANVA_WITH_LATIN
+#include "engine/languages/latin/backend.h"
+#include "engine/locale/backend_manifest.h"
+#include "latin_resource_pins.h"
 #endif
 
 namespace {
@@ -59,6 +64,10 @@ const char* Language(std::uint32_t language) {
     case EPOCANVA_BACKEND_FR: return "fr";
     case EPOCANVA_BACKEND_JA: return "ja";
     case EPOCANVA_BACKEND_KO: return "ko";
+#ifdef EPOCANVA_WITH_LATIN
+    case EPOCANVA_BACKEND_ES: return "es";
+    case EPOCANVA_BACKEND_DE: return "de";
+#endif
     default: return nullptr;
   }
 }
@@ -111,6 +120,18 @@ bool Digest(const std::filesystem::path& path, const std::string& expected) {
   std::wstring why;
   return epocanva::product::Sha256File(path, &actual, &bytes, &why) && actual == expected;
 }
+#ifdef EPOCANVA_WITH_LATIN
+bool LatinSize(const std::filesystem::path& path, std::size_t expected_bytes) {
+  std::error_code error;
+  return std::filesystem::file_size(path, error) == expected_bytes && !error;
+}
+bool ReadLatinFile(const std::filesystem::path& path, std::size_t expected_bytes,
+                   std::string* bytes) {
+  std::ifstream input(path, std::ios::binary);
+  bytes->resize(expected_bytes);
+  return input.read(bytes->data(), static_cast<std::streamsize>(expected_bytes)).good();
+}
+#endif
 epocanva_status Result(flow::Status status) {
   switch (status) {
     case flow::Status::kOk: return EPOCANVA_OK;
@@ -138,6 +159,9 @@ struct Resource {
   std::filesystem::path conversion_path;
   std::unique_ptr<epocanva::japanese_decoder::Decoder> japanese;
   std::shared_ptr<const epocanva::zh::PinyinInitialism> pinyin_initialism;
+#ifdef EPOCANVA_WITH_LATIN
+  std::unique_ptr<epocanva::latin::Backend> latin;
+#endif
 #ifdef EPOCANVA_BACKEND_FRENCH
   std::shared_ptr<const epocanva::french_dictionary::Dictionary> french;
 #endif
@@ -354,6 +378,13 @@ epocanva_status Compose(Session& session, std::string raw, const learn::Access& 
     for (char byte : raw) if (composer.PushAscii(byte) != epocanva::ko::InputResult::kAccepted) return EPOCANVA_INVALID_ARGUMENT;
     preedit = composer.GetPreedit().text_utf8;
     session.korean = std::move(composer);
+  } else if (session.language == EPOCANVA_BACKEND_ES ||
+             session.language == EPOCANVA_BACKEND_DE) {
+#ifdef EPOCANVA_WITH_LATIN
+    preedit = epocanva::latin::Backend::Preedit(raw);
+#else
+    return EPOCANVA_BACKEND_UNAVAILABLE;
+#endif
   } else if (session.language == EPOCANVA_BACKEND_ZH) {
     for (unsigned char byte : raw) if (byte < 0x20 || byte >= 0x7f) return EPOCANVA_INVALID_ARGUMENT;
     auto status = RimeReset(session);
@@ -564,13 +595,58 @@ epocanva_status LoadResource(const epocanva_backend_resource& input, bool fixtur
   if (!Language(input.language) || input.reserved) return EPOCANVA_INVALID_ARGUMENT;
   Resource resource;
   resource.identity = ResourceIdentity(input);
-  auto path = std::filesystem::u8path(Text(input.model_path, 30000));
-  epocanva::backend::LocalResource held;
-  if (!held.Open(path)) return EPOCANVA_BACKEND_INVALID_RESOURCE;
-  resource.model_sha256 = Text(input.model_sha256, 64);
-  if (!Digest(held.path(), resource.model_sha256)) return EPOCANVA_BACKEND_INVALID_RESOURCE;
-  pred::LoadOptions loading; loading.allow_test_fixture = fixtures;
-  resource.model = pred::Model::Load(held.path(), loading);
+#ifdef EPOCANVA_WITH_LATIN
+  if (input.language == EPOCANVA_BACKEND_ES || input.language == EPOCANVA_BACKEND_DE) {
+    const auto& pin = input.language == EPOCANVA_BACKEND_ES
+        ? epocanva::latin::kSpanish : epocanva::latin::kGerman;
+    const auto frequency_path = std::filesystem::u8path(Text(input.model_path, 30000));
+    const auto aff_path = std::filesystem::u8path(Text(input.conversion_path, 30000));
+    const auto dic_path = std::filesystem::u8path(Text(input.auxiliary_path, 30000));
+    resource.model_sha256 = Text(input.model_sha256, 64);
+    const auto aff_sha256 = Text(input.conversion_sha256, 64);
+    const auto dic_sha256 = Text(input.auxiliary_sha256, 64);
+    epocanva::backend::LocalResource frequency_file, aff_file, dic_file;
+    if (resource.model_sha256 != pin.frequency_hash || aff_sha256 != pin.aff_hash ||
+        dic_sha256 != pin.dic_hash || !frequency_file.Open(frequency_path) ||
+        !aff_file.Open(aff_path) || !dic_file.Open(dic_path) ||
+        !LatinSize(aff_file.path(), pin.aff_bytes) || !LatinSize(dic_file.path(), pin.dic_bytes) ||
+        !LatinSize(frequency_file.path(), pin.frequency_bytes) ||
+        !Digest(frequency_file.path(), resource.model_sha256))
+      return EPOCANVA_BACKEND_INVALID_RESOURCE;
+    // Use drive paths for the native adapter, which hashes and locks both
+    // files independently while the LocalResource pins are held.
+    epocanva::french_dictionary::ExpectedHashes expected;
+    expected.aff_sha256 = aff_sha256;
+    expected.dic_sha256 = dic_sha256;
+    const auto dictionary = epocanva::french_dictionary::Dictionary::Load(
+        aff_path, dic_path, expected);
+    if (!dictionary || !dictionary->available()) return EPOCANVA_BACKEND_INVALID_RESOURCE;
+    std::string frequency, dic_bytes;
+    if (!ReadLatinFile(frequency_file.path(), pin.frequency_bytes, &frequency) ||
+        !ReadLatinFile(dic_file.path(), pin.dic_bytes, &dic_bytes))
+      return EPOCANVA_BACKEND_INVALID_RESOURCE;
+    resource.latin = epocanva::latin::Backend::Create(Language(input.language), dic_bytes,
+        frequency, resource.model_sha256,
+        [dictionary](std::string_view word) {
+          const auto result = dictionary->Spell(word);
+          using epocanva::latin::Verdict;
+          if (result.status != epocanva::french_dictionary::Status::kOk || result.forbidden)
+            return Verdict::kBlocked;
+          return result.correct ? Verdict::kAccepted : Verdict::kUnknown;
+        });
+    if (!resource.latin || !resource.latin->model()) return EPOCANVA_BACKEND_INVALID_RESOURCE;
+    resource.model = resource.latin->model();
+  } else
+#endif
+  {
+    auto path = std::filesystem::u8path(Text(input.model_path, 30000));
+    epocanva::backend::LocalResource held;
+    if (!held.Open(path)) return EPOCANVA_BACKEND_INVALID_RESOURCE;
+    resource.model_sha256 = Text(input.model_sha256, 64);
+    if (!Digest(held.path(), resource.model_sha256)) return EPOCANVA_BACKEND_INVALID_RESOURCE;
+    pred::LoadOptions loading; loading.allow_test_fixture = fixtures;
+    resource.model = pred::Model::Load(held.path(), loading);
+  }
   if (!resource.model || !resource.model->available()) return EPOCANVA_BACKEND_INVALID_RESOURCE;
   resource.catalog.name_space = std::string("backend.") + Language(input.language) + ".v1";
   resource.catalog.sha256 = resource.model_sha256;
@@ -581,6 +657,12 @@ epocanva_status LoadResource(const epocanva_backend_resource& input, bool fixtur
     resource.lexical = lex::LexicalService::Create(*resource.model);
     if (!resource.lexical) return EPOCANVA_BACKEND_INVALID_RESOURCE;
   }
+#ifdef EPOCANVA_WITH_LATIN
+  if (resource.latin) {
+    *output = std::move(resource);
+    return EPOCANVA_OK;
+  }
+#endif
   if (input.conversion_path.utf8_byte_count) {
     if (input.language != EPOCANVA_BACKEND_JA && input.language != EPOCANVA_BACKEND_FR &&
         input.language != EPOCANVA_BACKEND_ZH)
@@ -631,6 +713,10 @@ epocanva_status LoadResource(const epocanva_backend_resource& input, bool fixtur
   return EPOCANVA_OK;
 }
 bool ModeValid(std::uint32_t language, std::uint32_t mode) {
+#ifdef EPOCANVA_WITH_LATIN
+  if ((language == EPOCANVA_BACKEND_ES || language == EPOCANVA_BACKEND_DE) &&
+      mode == EPOCANVA_BACKEND_LATIN) return true;
+#endif
   return ((language == EPOCANVA_BACKEND_EN || language == EPOCANVA_BACKEND_FR) && mode == EPOCANVA_BACKEND_LATIN) ||
       (language == EPOCANVA_BACKEND_ZH && (mode == EPOCANVA_BACKEND_PINYIN || mode == EPOCANVA_BACKEND_ZHUYIN)) ||
       (language == EPOCANVA_BACKEND_JA && (mode == EPOCANVA_BACKEND_ROMAJI || mode == EPOCANVA_BACKEND_KATAKANA || mode == EPOCANVA_BACKEND_KANA)) ||
@@ -656,6 +742,18 @@ epocanva_status ReadProfile(const epocanva_backend_profile* value, Profile* out)
     admitted = (variant == "ja" || variant == "ja-JP") && output >= EPOCANVA_BACKEND_OUTPUT_HIRAGANA && output <= EPOCANVA_BACKEND_OUTPUT_KANJI;
   if (language == EPOCANVA_BACKEND_KO)
     admitted = (variant == "ko" || variant == "ko-KR") && output == EPOCANVA_BACKEND_OUTPUT_HANGUL;
+#ifdef EPOCANVA_WITH_LATIN
+  if (language == EPOCANVA_BACKEND_ES || language == EPOCANVA_BACKEND_DE) {
+    for (const auto& row : epocanva::locale::BackendManifestRows()) {
+      if (row.language == language && row.numeric_id == value->profile_id &&
+          row.input_mode == value->input_mode && row.variant_id == variant &&
+          row.output_mode == output && row.keyboard_layout == value->keyboard_layout)
+        admitted = true;
+    }
+    if (value->abbreviation_path.utf8_byte_count || value->abbreviation_sha256.utf8_byte_count)
+      return EPOCANVA_BACKEND_INVALID_RESOURCE;
+  }
+#endif
   if (!admitted) return EPOCANVA_BACKEND_UNAVAILABLE;
   out->id = value->profile_id; out->language = language; out->input_mode = value->input_mode;
   out->output_mode = output; out->keyboard_layout = value->keyboard_layout; out->variant = variant;
@@ -670,6 +768,9 @@ bool SameProfile(const Profile& a, const Profile& b) {
       a.abbreviation_path == b.abbreviation_path && a.abbreviation_sha256 == b.abbreviation_sha256;
 }
 epocanva_status PrepareProfile(Profile* profile, const Resource& resource) {
+#ifdef EPOCANVA_WITH_LATIN
+  if (resource.latin) return EPOCANVA_OK;
+#endif
   std::string source;
   if (!profile->abbreviation_path.empty()) {
     epocanva::backend::LocalResource held;
@@ -790,6 +891,10 @@ extern "C" epocanva_status EPOCANVA_ENGINE_CALL epocanva_backend_session_open(
     if (resource == backend.resources.end()) return EPOCANVA_BACKEND_UNAVAILABLE;
     Profile profile;
     profile.language = options->language; profile.input_mode = options->input_mode;
+    if (options->language == EPOCANVA_BACKEND_DE)
+      profile.keyboard_layout = EPOCANVA_BACKEND_KEYBOARD_GERMAN_QWERTZ;
+    if (options->language == EPOCANVA_BACKEND_ES)
+      profile.keyboard_layout = EPOCANVA_BACKEND_KEYBOARD_NEUTRAL;
     return RegisterSession(backend, resource->second, std::move(profile), *options, out);
   });
 }
@@ -875,6 +980,10 @@ extern "C" epocanva_status EPOCANVA_ENGINE_CALL epocanva_backend_query_candidate
       session.rime_ordinals.clear();
       if (query->query_kind != EPOCANVA_BACKEND_COMPLETION) {
         if (!session.raw.empty()) return EPOCANVA_INVALID_ARGUMENT;
+#ifdef EPOCANVA_WITH_LATIN
+        // These releases contain only unigrams. Do not advertise contextual decoding.
+        if (session.resource->latin) return EPOCANVA_BACKEND_UNAVAILABLE;
+#endif
         if (session.profile.id && session.language == EPOCANVA_BACKEND_JA &&
             session.profile.output_mode != EPOCANVA_BACKEND_OUTPUT_KANJI) return EPOCANVA_BACKEND_UNAVAILABLE;
         pred::PredictOptions options;
@@ -999,6 +1108,37 @@ extern "C" epocanva_status EPOCANVA_ENGINE_CALL epocanva_backend_query_candidate
           const auto first = session.raw.empty() ? candidates.begin() : candidates.begin() + 1;
           std::stable_sort(first, candidates.end(), [](const auto& a, const auto& b) { return a.score > b.score; });
         }
+      } else if (session.language == EPOCANVA_BACKEND_ES ||
+                 session.language == EPOCANVA_BACKEND_DE) {
+#ifdef EPOCANVA_WITH_LATIN
+        if (!session.resource->latin) return EPOCANVA_BACKEND_UNAVAILABLE;
+        if (!session.raw.empty()) {
+          flow::Candidate original;
+          original.text_utf8 = session.raw;
+          original.input_end_utf8_byte = session.raw.size();
+          append_candidate(std::move(original));
+        }
+        complete = session.raw.empty();
+        if (!session.raw.empty() && candidates.size() < query->max_candidates) {
+          const auto available = static_cast<std::size_t>(query->max_candidates) - candidates.size();
+          const auto layout = static_cast<epocanva::keyboard::Layout>(session.profile.keyboard_layout);
+          const auto lexical = session.resource->latin->Suggest(session.raw, layout,
+              available, static_cast<std::size_t>(query->search_budget));
+          complete = lexical.complete;
+          for (const auto& row : lexical.rows) {
+            if (row.id && !session.resource->model->Find(row.id)) return EPOCANVA_BACKEND_ERROR;
+            flow::Candidate candidate;
+            candidate.kind = static_cast<std::uint32_t>(row.source);
+            candidate.text_utf8 = row.text_utf8;
+            if (row.id) candidate.lexeme_ids = {row.id};
+            candidate.score = row.score;
+            candidate.input_end_utf8_byte = session.raw.size();
+            append_candidate(std::move(candidate));
+          }
+        }
+#else
+        return EPOCANVA_BACKEND_UNAVAILABLE;
+#endif
       } else {
         lex::QueryOptions options; options.max_candidates = 64;
         options.keyboard_layout = static_cast<epocanva::keyboard::Layout>(session.profile.keyboard_layout);

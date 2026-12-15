@@ -393,6 +393,24 @@ std::vector<LocaleProfile> BuiltinProfiles() {
       "yue-Hant-HK-jyutping", "yue-Hant-HK", u8"\u7cb5\u8a9e\uff08\u9999\u6e2f\uff09",
       {Scheme("jyutping", SchemeImplementation::kAbsent, "")}));
 
+#ifdef EPOCANVA_WITH_LATIN
+  // Appended only in the explicitly enabled backend catalogue. The Windows
+  // product exporter still builds the original catalogue without this option.
+  profiles.push_back(MakeProfile(
+      "es-ES-latin", "es-ES", u8"Español (España)",
+      {Scheme("latin", SchemeImplementation::kImplemented, "engine/languages/latin/backend.cc")}));
+  profiles.back().backend_bindings = {
+      Binding(14, api::kLanguageEs, api::kInputLatin, api::kOutputLatin,
+              api::kKeyboardNeutral, "es-ES", "latin"),
+  };
+  profiles.push_back(MakeProfile(
+      "de-DE-latin", "de-DE", u8"Deutsch (Deutschland)",
+      {Scheme("latin", SchemeImplementation::kImplemented, "engine/languages/latin/backend.cc")}));
+  profiles.back().backend_bindings = {
+      Binding(15, api::kLanguageDe, api::kInputLatin, api::kOutputLatin,
+              api::kKeyboardGermanQwertz, "de-DE", "latin"),
+  };
+#endif
   return profiles;
 }
 

@@ -183,7 +183,7 @@ void DescribeTests() {
         "invalid scheme id rejected");
   Check(!cand::Describe("en", "latin", 0, 1, 1, "good", {42}, 1.0, &invalid),
         "zero language value rejected");
-  Check(!cand::Describe("en", "latin", 6, 1, 1, "good", {42}, 1.0, &invalid),
+  Check(!cand::Describe("en", "latin", 8, 1, 1, "good", {42}, 1.0, &invalid),
         "language value outside the admitted ABI range rejected");
   Check(!cand::Describe("en", "latin", 1, 0, 1, "good", {42}, 1.0, &invalid),
         "zero input mode rejected");
@@ -222,7 +222,7 @@ void DescribeTests() {
   tampered.source_confidence = 1.0;
   Check(cand::Validate(tampered, &reason), "confidence upper bound is inclusive");
   tampered = word;
-  tampered.identity.language = 6;
+  tampered.identity.language = cand::kLastLanguageValue + 1;
   Check(!cand::Validate(tampered, &reason) && reason == "unknown-language-value",
         "unknown language value rejected by an existing record");
   tampered = word;
@@ -259,7 +259,16 @@ void AbiMirrorTests() {
   Check(static_cast<std::uint32_t>(cand::Source::kPrediction) == EPOCANVA_BACKEND_PREDICTION,
         "prediction kind matches the ABI");
   Check(cand::kFirstLanguageValue == EPOCANVA_BACKEND_EN, "first language value matches the ABI");
-  Check(cand::kLastLanguageValue == EPOCANVA_BACKEND_KO, "last language value matches the ABI");
+  Check(cand::kLastLanguageValue == EPOCANVA_BACKEND_DE, "last language value matches the ABI");
+  cand::Record spanish, german;
+  Check(cand::Describe("es", "latin", EPOCANVA_BACKEND_ES, 1, 1, "Radio", {42}, 1, &spanish) &&
+        cand::Describe("de", "latin", EPOCANVA_BACKEND_DE, 1, 1, "Radio", {42}, 1, &german) &&
+        spanish.stable_id != german.stable_id, "Latin identities include language");
+  Check(!cand::Describe("es", "latin", EPOCANVA_BACKEND_DE, 1, 1, "Radio", {42}, 1, &german),
+        "Latin identity with swapped language rejected");
+  Check(!cand::Describe("de", "pinyin", EPOCANVA_BACKEND_DE, 1, 1, "Radio", {42}, 1, &german) &&
+        !cand::Describe("es", "latin", EPOCANVA_BACKEND_ES, EPOCANVA_BACKEND_PINYIN,
+                        1, "Radio", {42}, 1, &spanish), "inconsistent scheme or input mode rejected");
   Check(cand::kFirstInputModeValue == EPOCANVA_BACKEND_LATIN,
         "first input mode value matches the ABI");
   Check(cand::kLastInputModeValue == EPOCANVA_BACKEND_KANA,

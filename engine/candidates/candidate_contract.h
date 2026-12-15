@@ -44,7 +44,9 @@ constexpr std::size_t kMaxSchemeIdBytes = 32;
 // opens a session after ModeValid() admits the pair, and Validate refuses an
 // out-of-range record so a future producer cannot invent an identity value.
 constexpr std::uint32_t kFirstLanguageValue = 1;   // EPOCANVA_BACKEND_EN
-constexpr std::uint32_t kLastLanguageValue = 5;    // EPOCANVA_BACKEND_KO
+constexpr std::uint32_t kLastLanguageValue = 7;    // EPOCANVA_BACKEND_DE
+constexpr std::uint32_t kLanguageEs = 6;           // EPOCANVA_BACKEND_ES
+constexpr std::uint32_t kLanguageDe = 7;           // EPOCANVA_BACKEND_DE
 constexpr std::uint32_t kFirstInputModeValue = 1;  // EPOCANVA_BACKEND_LATIN
 constexpr std::uint32_t kLastInputModeValue = 7;   // EPOCANVA_BACKEND_KANA
 

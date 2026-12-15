@@ -207,6 +207,12 @@ bool Validate(const Record& record, std::string* reason) {
   if (record.identity.input_mode < kFirstInputModeValue ||
       record.identity.input_mode > kLastInputModeValue)
     return fail("unknown-input-mode");
+  const auto& identity = record.identity;
+  const bool latin_backend = identity.language == kLanguageEs || identity.language == kLanguageDe;
+  if ((identity.language == kLanguageEs) != (identity.language_tag == "es") ||
+      (identity.language == kLanguageDe) != (identity.language_tag == "de") ||
+      (latin_backend && (identity.input_mode != kFirstInputModeValue || identity.scheme_id != "latin")))
+    return fail("latin-language-mismatch");
   if (!IsValidText(record.text_utf8, kMaxTextUtf8Bytes))
     return fail("invalid-text");
   if (!IsValidText(record.identity.normalized_identity, kMaxIdentityUtf8Bytes))

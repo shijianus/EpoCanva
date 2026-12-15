@@ -1,0 +1,87 @@
+Spanish and German Hunspell data for local development
+
+From the repository root, with Python 3 and the standard library only
+
+    python -I tools/latin/stage_dictionaries.py --bootstrap
+    python -I tools/latin/stage_dictionaries.py --stage
+    python -I tools/latin/stage_dictionaries.py --check
+
+Only --bootstrap contacts the network. Run it separately and explicitly. It
+fetches the two pinned npm archives, first Spanish and then German. Keep it
+out of configure, build, installation and runtime. Each download and each
+extraction uses its own new empty directory under build/latin. The tool
+checks archive byte counts, SHA-256 and npm SHA-512 integrity before opening
+the tar files. It reads selected members as data and runs no package code.
+The verified archives go in build/latin/dictionary-archives/. Use --stage
+to rebuild offline from those two archives. The default, --check, requires
+only the staged files, lock and retained licenses. It makes no writes and
+fails on missing or changed resources. There is no automatic download.
+
+Pass dictionary.aff followed by dictionary.dic from the same directory
+under build/latin/resources/es-ES/ or build/latin/resources/de-DE/. Preserve
+all bytes including flags, case, accents, compounds, comments and line
+endings. Both pairs decode strictly as UTF-8. The staged names are aliases
+for package/index.aff and package/index.dic. The lock records their exact
+byte counts and SHA-256 digests and identifies the retained notices. Keep
+all data, archives and generated derivatives out of Git.
+
+Provenance
+
+The npm packages come from wooorm/dictionaries. Both package/readme.md
+files identify normalized data at lines 21-25, the data license separately
+from the MIT package wrapper at lines 103-107, and the source at line 127.
+Only the Hunspell pair is staged per locale. The two package/license files
+are retained verbatim under licenses/. No npm JavaScript is needed.
+
+The registry gitHead is a7c018ca64fcb125cabbd5e4ab120b146b2fa0e8 for both.
+At that commit dictionaries/es/package.json:3 and dictionaries/de/package.json:3
+still say 3.2.0 and 2.1.0. The published archives identify 4.0.0 and 3.0.0
+at package/package.json:3. All six index.aff, index.dic and license files
+were compared directly with the corresponding files at that commit and
+matched byte for byte. Archive identities use the published versions and
+pinned digests. No publisher signature or identity check was performed.
+
+es-ES  dictionary-es@4.0.0  RLA-ES 2.8
+
+    licenses/dictionary-es-4.0.0.txt:8,12,22-29,31-38 identifies es_ES,
+    Santiago Bosio and collaborators and the license choice for both files.
+    The notice permits GPLv3 or later, LGPLv3 or later, or MPL 1.1 or later.
+    The npm expression is narrower. Use GPL version 3 for this staging.
+    package/index.aff:1-2 declares SET UTF-8 and FLAG UTF-8. The count at
+    package/index.dic:1 is 57,344 entries. Preserve non-ASCII flags.
+
+de-DE  dictionary-de@3.0.0  igerman98 20161207
+
+    licenses/dictionary-de-3.0.0.txt:1-15 credits Björn Jacke, 1999-2016,
+    and permits GPL version 2 or 3. Use GPL version 3 for this staging.
+    Keep both license texts as requested by package/index.aff:1-13 and
+    package/index.dic:2-14. Keep the different years in the affix header
+    and the original dictionary header bytes, including the garbled author
+    spelling at line 7. The separate notice has the correct spelling.
+    SET UTF-8 appears at affix line 13. There is no FLAG directive.
+    After the count of 75,873 entries the dictionary has tab-indented
+    notices and blank lines. The first lexical entry is at line 16.
+
+Redistribution boundary
+
+The project's AGPL-3.0-only license does not relicense these resources.
+The selected GPL version is common to both grants. Retain the original
+options, credits, notices and disclaimers. Complete unmodified GNU license
+texts are in licenses/GPL-3.0.txt and licenses/GPL-2.0.txt. Their source
+URLs and hashes are in the lock. These are copies from the GCC 14.2.0
+release, used because direct GNU downloads failed. No GCC code is used.
+
+Local staging does not clear a product release. For redistribution, review
+GPLv3 sections 1, 4, 5 and 6 (licenses/GPL-3.0.txt:112-151,195-249).
+Include the license and notices. Identify changes and their dates. For
+non-source forms provide the corresponding source under an applicable
+section 6 mechanism, including the preferred form for modification and
+required generation scripts. A package URL and hashes alone do not supply
+that source. The normalized files have not been verified as the complete
+preferred sources. The German dictionary explicitly describes compilation
+from igerman98 and asks for modifications as patches that regenerate the
+dictionary (package/index.dic:12-14). Resolve the exact upstream source,
+normalization inputs and distribution obligations for both pairs before
+shipping. Review any combined or derived resources separately. The development
+manifest is data/manifests/backend-latin.sources.json. Product packaging remains
+outside this local staging flow.

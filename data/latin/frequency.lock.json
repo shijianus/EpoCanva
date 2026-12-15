@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "dataset": "epocanva-latin-unigram-frequency",
+  "purpose": "Fixed offline unigram counts for es-ES first and de-DE second.",
+  "format": {
+    "file": "frequency.tsv",
+    "row": "word<TAB>integer count",
+    "encoding": "UTF-8 without BOM",
+    "normalization": "strict NFC",
+    "line_endings": "LF",
+    "ordering": "non-increasing integer count; pinned upstream order is retained for equal counts",
+    "counts": "positive corpus occurrence counts; higher is more frequent",
+    "rows_per_language": 50000,
+    "case": "source token spelling is preserved exactly; no lowercasing, title-casing, or locale case folding"
+  },
+  "source": {
+    "repository": "https://github.com/hermitdave/FrequencyWords",
+    "revision_type": "commit",
+    "revision": "525f9b560de45753a5ea01069454e72e9aa541c6",
+    "revision_date_utc": "2022-02-07T10:32:14Z",
+    "source_release": "OpenSubtitles 2018 processed lists",
+    "source_format": "<word><ASCII space><ASCII decimal occurrence count><LF>",
+    "source_readme_path": "README.md",
+    "source_readme_sha256": "a92fcc50e27f7b2d5860ec1c1ce794dc4c892d945bfa4c8c3136cdfd213ee710",
+    "source_readme_bytes": 913,
+    "source_readme_notice": "FrequencyWords README states that content is CC-by-sa-4.0 and identifies the OpenSubtitles 2018 source.",
+    "upstream_content_license": "CC BY-SA 4.0",
+    "upstream_content_license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "upstream_code_license": "MIT; generator code is not copied into EpoCanva",
+    "source_files_are_not_committed": true
+  },
+  "licensing": {
+    "legal_code": {
+      "path": "data/latin/licenses/CC-BY-SA-4.0.txt",
+      "url": "https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt",
+      "bytes": 20138,
+      "sha256": "28a9529c7d0bb4dc51f4bf5c116a3d16ef247a052f7591466768ddf563fd1cf5"
+    },
+    "notice_file": "data/latin/frequency.NOTICE.txt",
+    "notice_bytes": 2400,
+    "notice_sha256": "615e785ec10b4bbbfc869a9e9ec8c5ec7a2977a8322076ff5d5da6b672f3f411",
+    "attribution": "FrequencyWords by Hermit Dave; processed frequency content under CC BY-SA 4.0.",
+    "corpus": "OpenSubtitles 2018",
+    "corpus_terms_url": "https://opus.nlpl.eu/legacy/OpenSubtitles2018.php",
+    "corpus_notice": "OPUS requests a link to http://www.opensubtitles.org/ when the OpenSubtitles corpus is used.",
+    "corpus_citation": "P. Lison and J. Tiedemann, OpenSubtitles2016: Extracting Large Parallel Corpora from Movie and TV Subtitles, LREC 2016.",
+    "review_status": "The FrequencyWords content statement and the OPUS attribution request were reviewed. The underlying subtitle rights and any jurisdiction-specific redistribution terms are not independently cleared by this staging task.",
+    "project_code_license": "AGPL-3.0-only; see the complete repository LICENSE. This does not relicense the frequency data."
+  },
+  "generator": {
+    "path": "tools/latin/stage_frequency.py",
+    "sha256": "69ff1a298b3d624ef904e347d8574ec0adf4fc1051855f20da6a1d9765a15503",
+    "network": "none; the script contains no network operation and reads only local pinned files",
+    "deterministic_rules": [
+      "Read the source bytes with strict UTF-8 and reject CR, BOM, non-NFC tokens, whitespace in words, duplicate words, non-positive counts, or ascending counts.",
+      "Retain each source word and count exactly, changing only the separator from one ASCII space to one TAB.",
+      "Emit UTF-8 without BOM, one row per line, LF line endings, and a final LF.",
+      "Verify the rendered bytes and the locked SHA-256, byte size, row count, and count range."
+    ],
+    "generate_command": "python -I tools/latin/stage_frequency.py --generate --refresh-lock",
+    "verify_command": "python -I tools/latin/stage_frequency.py --verify"
+  },
+  "verification": {
+    "offline": true,
+    "checks": [
+      "Pinned source SHA-256, byte size, and row count",
+      "Strict source and output encoding, NFC, LF, BOM absence, two-field TSV shape, positive integer counts, uniqueness, and descending counts",
+      "Output bytes equal the deterministic source transformation",
+      "Generator SHA-256 and output artifact metadata"
+    ],
+    "network_during_build_or_runtime": "No network I/O is required or permitted; acquire source data separately before generation."
+  },
+  "languages": [
+    {
+      "locale": "es-ES",
+      "source_path": "build/latin/hermitdave-es-2018/es_50k.txt",
+      "source_url": "https://raw.githubusercontent.com/hermitdave/FrequencyWords/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018/es/es_50k.txt",
+      "source_blob_sha1": "bc78eb9f7dab5c1c83a43b80914447747b91b97a",
+      "source_sha256": "dcff3ad4316192f4dc4ff7d26e637c6ff314ef1ca0f3f720c5649018a71056c0",
+      "source_bytes": 658626,
+      "source_rows": 50000,
+      "case_observation": "All tokens equal their lowercase mapping. 49,999 are lowercase, one is uncased (U+00B2).",
+      "output_path": "build/latin/resources/es-ES/frequency.tsv",
+      "artifact": {
+        "sha256": "ed41e50cd3138ee0ac36ba3b288bc9429a779bc5ec11f9c9ddd8e8d04d46d269",
+        "bytes": 658626,
+        "rows": 50000,
+        "min_count": 185,
+        "max_count": 14459520
+      }
+    },
+    {
+      "locale": "de-DE",
+      "source_path": "build/latin/hermitdave-de-2018/de_50k.txt",
+      "source_url": "https://raw.githubusercontent.com/hermitdave/FrequencyWords/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018/de/de_50k.txt",
+      "source_blob_sha1": "f4addcc9aafb4ddf710cc20694f2cfd90283a775",
+      "source_sha256": "d9e50546fd7e8b6fe6542a2b33c51d1331092b2a3916ec09f80d97856068705b",
+      "source_bytes": 662497,
+      "source_rows": 50000,
+      "case_observation": "Source spelling is retained exactly; 49,999 tokens are lowercase and the one uppercase token is U+0130-prefixed İbrahim.",
+      "output_path": "build/latin/resources/de-DE/frequency.tsv",
+      "artifact": {
+        "sha256": "d2e21e67a34db2909483decfb11d26977b32a1beb1b14f1fdf939ba41efa58dd",
+        "bytes": 662497,
+        "rows": 50000,
+        "min_count": 62,
+        "max_count": 5890279
+      }
+    }
+  ]
+}

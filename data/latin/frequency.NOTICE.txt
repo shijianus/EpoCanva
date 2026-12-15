@@ -1,0 +1,56 @@
+EpoCanva Latin frequency data notice
+====================================
+
+The generated files
+
+  build/latin/resources/es-ES/frequency.tsv
+  build/latin/resources/de-DE/frequency.tsv
+
+are deterministic two-field adaptations of the following FrequencyWords content:
+
+  Repository: https://github.com/hermitdave/FrequencyWords
+  Pinned commit: 525f9b560de45753a5ea01069454e72e9aa541c6
+  Inputs: content/2018/es/es_50k.txt and content/2018/de/de_50k.txt
+
+FrequencyWords' README states: "CC-by-sa-4.0 for content." The adapted frequency
+content is therefore provided under the Creative Commons Attribution-ShareAlike
+4.0 International licence:
+
+  https://creativecommons.org/licenses/by-sa/4.0/
+
+Attribution: FrequencyWords by Hermit Dave. The files contain processed occurrence
+counts, not the upstream generator code. The upstream repository's generator code
+is MIT-licensed; that code is not copied into this repository. The EpoCanva
+converter is project code under AGPL-3.0-only, but that project licence does not
+relicense this third-party frequency content.
+
+Corpus provenance and notice
+----------------------------
+The FrequencyWords README identifies OpenSubtitles 2018 as the data used to make
+these lists. OPUS's OpenSubtitles 2018 page asks users of the corpus to add a link
+to http://www.opensubtitles.org/ to their website and reports/publications, and
+asks users to cite:
+
+  P. Lison and J. Tiedemann, OpenSubtitles2016: Extracting Large Parallel Corpora
+  from Movie and TV Subtitles, LREC 2016.
+
+Corpus terms page:
+
+  https://opus.nlpl.eu/legacy/OpenSubtitles2018.php
+
+This notice discharges the identified attribution/link request for this staged
+data. The underlying subtitle rights and jurisdiction-specific redistribution
+terms were not independently cleared here; legal review is required before an
+external package or commercial distribution relies on those rights. No source
+corpus checkout or downloaded source list is committed to git.
+
+Generation
+----------
+Use the pinned local source files and the offline generator, then verify:
+
+  python -I tools/latin/stage_frequency.py --generate
+  python -I tools/latin/stage_frequency.py --verify
+
+The generator performs no network I/O. It preserves each source token's spelling
+(including the single uppercase German token) and emits strict NFC UTF-8 without a
+BOM, LF line endings, and exactly word<TAB>positive-integer-count rows.

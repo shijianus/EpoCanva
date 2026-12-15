@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../keyboard/edit_cost.h"
 #include "morphology_rules.h"
 
 namespace epocanva {
@@ -165,17 +166,7 @@ LanguageSupportOutcome GateOutcome(QueryDecision decision) {
   return LanguageSupportOutcome::kUnsupportedByte;
 }
 
-struct EditCost {
-  unsigned edits = 0;
-  unsigned cost = 0;
-};
-bool CostBefore(EditCost a, EditCost b) {
-  return std::tie(a.edits, a.cost) < std::tie(b.edits, b.cost);
-}
-EditCost Minimum(EditCost a, EditCost b) { return CostBefore(a, b) ? a : b; }
-EditCost Plus(EditCost a, unsigned edits, unsigned cost) {
-  return {a.edits + edits, a.cost + cost};
-}
+using keyboard::EditCost;
 
 }  // namespace
 
@@ -519,17 +510,10 @@ struct LanguageSupport::Impl {
           return;
         }
         ++result->spelling_cells;
-        const bool same = letter == key[input_utf8_byte - 1];
-        EditCost best = Plus(previous[input_utf8_byte - 1], same ? 0u : 1u,
-                             keyboard::SubstitutionCost(options.keyboard_layout,
-                                                        letter, key[input_utf8_byte - 1]));
-        best = Minimum(best, Plus(previous[input_utf8_byte], 1, 100));
-        best = Minimum(best, Plus(current[input_utf8_byte - 1], 1, 100));
-        if (previous_previous && input_utf8_byte >= 2 &&
-            letter == key[input_utf8_byte - 2] &&
-            previous_letter == key[input_utf8_byte - 1] && letter != previous_letter) {
-          best = Minimum(best, Plus((*previous_previous)[input_utf8_byte - 2], 1, 80));
-        }
+        const auto best = keyboard::AlignmentCell(
+            keyboard::SubstitutionCost(options.keyboard_layout, letter, key[input_utf8_byte - 1]),
+            key, input_utf8_byte, letter, previous_letter,
+            current.data(), previous.data(), previous_previous ? previous_previous->data() : nullptr);
         current[input_utf8_byte] = best;
         minimum = std::min(minimum, best.edits);
       }

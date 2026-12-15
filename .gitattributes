@@ -53,6 +53,7 @@ CMakeLists.txt text eol=lf
 # stop the retained notice from being a faithful copy. The whitespace gate
 # therefore does not apply to them.
 data/product/licenses/*.txt -whitespace
+data/latin/licenses/*.txt -text -whitespace
 
 # Unified-diff patch files also keep their bytes verbatim. Every blank context
 # line is a single space by definition, so `git diff --check` on a newly added

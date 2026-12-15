@@ -28,5 +28,8 @@ add_library(epocanva_locale STATIC
   locale_profile.h)
 target_include_directories(epocanva_locale PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(epocanva_locale PRIVATE epocanva_strict)
+if(EPOCANVA_BACKEND_WITH_LATIN)
+  target_compile_definitions(epocanva_locale PRIVATE EPOCANVA_WITH_LATIN=1)
+endif()
 set_target_properties(epocanva_locale PROPERTIES
   CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)

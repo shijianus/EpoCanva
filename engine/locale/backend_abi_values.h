@@ -16,12 +16,14 @@ namespace epocanva {
 namespace locale {
 namespace abi_values {
 
-// EPOCANVA_BACKEND_{EN,ZH,FR,JA,KO} (epocanva_backend.h).
+// EPOCANVA_BACKEND_{EN,ZH,FR,JA,KO,ES,DE} (epocanva_backend.h).
 constexpr std::uint32_t kLanguageEn = 1;
 constexpr std::uint32_t kLanguageZh = 2;
 constexpr std::uint32_t kLanguageFr = 3;
 constexpr std::uint32_t kLanguageJa = 4;
 constexpr std::uint32_t kLanguageKo = 5;
+constexpr std::uint32_t kLanguageEs = 6;
+constexpr std::uint32_t kLanguageDe = 7;
 
 // EPOCANVA_BACKEND_{LATIN,PINYIN,ZHUYIN,ROMAJI,KATAKANA,TWO_SET}.
 constexpr std::uint32_t kInputLatin = 1;

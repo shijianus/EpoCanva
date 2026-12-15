@@ -47,6 +47,8 @@ if(TARGET epocanva_backend)
     epocanva_ja_composition_core epocanva_ko_composition_core epocanva_zh_pinyin_core
     epocanva_japanese_decoder
     "$<TARGET_NAME_IF_EXISTS:epocanva_french_dictionary>"
+    "$<TARGET_NAME_IF_EXISTS:epocanva_latin>"
+    "$<TARGET_NAME_IF_EXISTS:epocanva_locale>"
     psapi bcrypt)
   target_include_directories(epocanva_candidate_eval_cli PRIVATE "${_eval_repo}"
     "${_eval_repo}/engine/include")

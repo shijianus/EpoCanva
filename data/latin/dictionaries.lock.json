@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-14T12:41:19Z",
+  "official_repository": "https://github.com/wooorm/dictionaries",
+  "pinned_commit": "a7c018ca64fcb125cabbd5e4ab120b146b2fa0e8",
+  "verification": "Both npm gitHead values match pinned_commit. The six index.aff, index.dic and license files match dictionaries/{es,de}/ at that revision byte for byte. Package version labels there predate npm publication. Registry integrity checked, publisher identity and signatures unverified.",
+  "redistribution": "Local staging only pending corresponding source and distribution review. See DICTIONARIES.txt.",
+  "license_texts": {
+    "GPL-3.0.txt": {
+      "url": "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-14.2.0/COPYING3",
+      "bytes": 35147,
+      "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+    },
+    "GPL-2.0.txt": {
+      "url": "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-14.2.0/COPYING",
+      "bytes": 18002,
+      "sha256": "231f7edcc7352d7734a96eef0b8030f77982678c516876fcb81e25b32d68564c"
+    }
+  },
+  "dictionaries": [
+    {
+      "locale": "es-ES",
+      "hunspell_locale": "es_ES",
+      "encoding": "UTF-8",
+      "flag_directive": "UTF-8",
+      "entries": 57344,
+      "upstream": "RLA-ES",
+      "upstream_version": "2.8",
+      "upstream_url": "https://github.com/sbosio/rla-es",
+      "package": "dictionary-es",
+      "version": "4.0.0",
+      "package_version_at_pinned_commit": "3.2.0",
+      "archive": {
+        "url": "https://registry.npmjs.org/dictionary-es/-/dictionary-es-4.0.0.tgz",
+        "bytes": 236981,
+        "sha256": "b46986527b23ff1a578d601db7f1e6dc80cc36b728fdcb6044b5212e12e202d5",
+        "integrity": "sha512-8J3IYdaHYmkojxqhB+DneQpek6N/s3MwbVk3bPNGQSTBT5kxJtmbuiT0LSDP0Al6K9Vevo1sjspG8AGP9Yvxiw=="
+      },
+      "license": {
+        "npm": "(GPL-3.0 OR LGPL-3.0 OR MPL-1.1)",
+        "notice": "GPL-3.0-or-later OR LGPL-3.0-or-later OR MPL-1.1 (or later per notice)",
+        "selected_version": "GPL-3.0",
+        "include_texts": [
+          "GPL-3.0.txt"
+        ]
+      },
+      "members": {
+        "package/index.aff": {
+          "bytes": 167135,
+          "sha256": "892039d59db11d747061b81c3a92a52d48ba0e055b5835af1943cbd3c2fba85b",
+          "staged_as": "dictionary.aff"
+        },
+        "package/index.dic": {
+          "bytes": 706202,
+          "sha256": "907f786a8ceb3456722b20ad91dd4dbe99c5c16e45015ea63155e36f26b06d2c",
+          "staged_as": "dictionary.dic"
+        },
+        "package/license": {
+          "bytes": 2596,
+          "sha256": "a21581497f07b5e550e438d26890ea2b1704492357de67740613bd589b1c652a",
+          "retained_as": "dictionary-es-4.0.0.txt"
+        },
+        "package/package.json": {
+          "bytes": 854,
+          "sha256": "7f8f271de7d9b1c1e004f6f33834c2e3de52d7659db604893303f7c92d930cee"
+        },
+        "package/readme.md": {
+          "bytes": 3004,
+          "sha256": "e40e71a9da975dee63409569cc9d5bd411d5b6d71d17d43e243812146206c595"
+        }
+      }
+    },
+    {
+      "locale": "de-DE",
+      "hunspell_locale": "de_DE",
+      "encoding": "UTF-8",
+      "flag_directive": null,
+      "entries": 75873,
+      "upstream": "igerman98",
+      "upstream_version": "20161207",
+      "upstream_url": "https://www.j3e.de/ispell/igerman98/index_en.html",
+      "package": "dictionary-de",
+      "version": "3.0.0",
+      "package_version_at_pinned_commit": "2.1.0",
+      "archive": {
+        "url": "https://registry.npmjs.org/dictionary-de/-/dictionary-de-3.0.0.tgz",
+        "bytes": 341743,
+        "sha256": "50b5640b33c276a49cc15f426f2d31ee5faf397f4a27e92b1678e77f43f8d14a",
+        "integrity": "sha512-0Xbq+YpWTscAL1e18aPPaqfG4goC2o9T595L/54v2OvOPC0/TJFFlclYanxuUoK73wutM5f9EgSuWGkvQXlOXw=="
+      },
+      "license": {
+        "npm": "(GPL-2.0 OR GPL-3.0)",
+        "notice": "GPL-2.0-only OR GPL-3.0-only",
+        "selected_version": "GPL-3.0",
+        "include_texts": [
+          "GPL-3.0.txt",
+          "GPL-2.0.txt"
+        ]
+      },
+      "members": {
+        "package/index.aff": {
+          "bytes": 19199,
+          "sha256": "57fdd1b16aac2131003c91e0cf2a488becb970382a402a9ce089307301cb3ef0",
+          "staged_as": "dictionary.aff"
+        },
+        "package/index.dic": {
+          "bytes": 1118194,
+          "sha256": "b5c781a0cf6f285fb6b9b8ab02fbea104b987104a1efdda8a835837e89e3ec77",
+          "staged_as": "dictionary.dic"
+        },
+        "package/license": {
+          "bytes": 760,
+          "sha256": "03abf202c6e207d41f054083cafccbb174a30f6b330ea8dba3aeef0a279cb83e",
+          "retained_as": "dictionary-de-3.0.0.txt"
+        },
+        "package/package.json": {
+          "bytes": 840,
+          "sha256": "f084490402a7dab74b99735d495577ebb840cb04b03fb9300959306c5ffa5451"
+        },
+        "package/readme.md": {
+          "bytes": 2993,
+          "sha256": "85c0b5315cda904b5b9c947ba82b02ed0384b97fb20de9fe521061fd7332916d"
+        }
+      }
+    }
+  ]
+}

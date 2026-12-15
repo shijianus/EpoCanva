@@ -18,9 +18,8 @@ enum {
   EPOCANVA_BACKEND_FR = 3,
   EPOCANVA_BACKEND_JA = 4,
   EPOCANVA_BACKEND_KO = 5,
-  /* Additive identity only. Spanish and German are core-required by the product
-   * spec, but no engine or admitted resource exists for them yet, so the backend
-   * rejects these values at open. Never treat the constant as support. */
+  /* Opt-in Latin backend. Requires the language-specific locked frequency TSV
+   * (model), Hunspell .aff (conversion) and .dic (auxiliary). */
   EPOCANVA_BACKEND_ES = 6,
   EPOCANVA_BACKEND_DE = 7
 };
@@ -68,7 +67,7 @@ typedef struct epocanva_backend_resource {
   epocanva_utf8_view model_sha256;
   epocanva_utf8_view conversion_path;
   epocanva_utf8_view conversion_sha256;
-  epocanva_utf8_view auxiliary_path; /* French .dic paired with conversion .aff */
+  epocanva_utf8_view auxiliary_path; /* FR/ES/DE .dic paired with conversion .aff */
   epocanva_utf8_view auxiliary_sha256;
 } epocanva_backend_resource;
 

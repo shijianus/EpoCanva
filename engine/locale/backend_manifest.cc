@@ -21,6 +21,8 @@ const char* LanguageEnumName(std::uint32_t value) {
     case abi_values::kLanguageFr: return "EPOCANVA_BACKEND_FR";
     case abi_values::kLanguageJa: return "EPOCANVA_BACKEND_JA";
     case abi_values::kLanguageKo: return "EPOCANVA_BACKEND_KO";
+    case abi_values::kLanguageEs: return "EPOCANVA_BACKEND_ES";
+    case abi_values::kLanguageDe: return "EPOCANVA_BACKEND_DE";
     default: return nullptr;
   }
 }

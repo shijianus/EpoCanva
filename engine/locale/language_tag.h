@@ -22,9 +22,7 @@ namespace epocanva {
 namespace locale {
 
 // R&D depth order fixed by the product spec. Lower is higher priority.
-// Spanish and German are core-required languages even while their engine
-// implementations are still absent; declaring them here is an identity and
-// priority statement, never a claim that they can already produce candidates.
+// Language priority is independent of engine availability and product admission.
 constexpr int kPriorityUnsupported = -1;
 constexpr int kPriorityOtherDeclared = 7;
 constexpr std::size_t kMaxTagBytes = 96;
